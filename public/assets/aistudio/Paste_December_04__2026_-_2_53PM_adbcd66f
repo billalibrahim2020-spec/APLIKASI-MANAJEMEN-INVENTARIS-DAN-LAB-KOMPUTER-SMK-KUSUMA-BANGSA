@@ -1,0 +1,3244 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SISTEM PEMERIKSAAN LABORATORIUM KOMPUTER</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  
+  <!-- SheetJS (XLSX) -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+          },
+          colors: {
+            navy: {
+              950: '#091124',
+              900: '#0f172a',
+              800: '#1e3a8a',
+              700: '#1d4ed8',
+              600: '#2563eb',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+      overflow-x: hidden;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    /* Status Pill Transitions */
+    .cond-btn {
+      transition: all 0.15s ease;
+    }
+    .cond-btn:active {
+      transform: scale(0.95);
+    }
+
+    /* Print Styles for A4 Professional Reports */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 12mm 12mm 12mm 12mm;
+      }
+      body {
+        background: #ffffff !important;
+        color: #000000 !important;
+        font-size: 10pt !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      #print-area {
+        display: block !important;
+        position: static !important;
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+      }
+      table.print-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 8px;
+        margin-bottom: 12px;
+        page-break-inside: auto;
+      }
+      table.print-table tr {
+        page-break-inside: avoid;
+        page-break-after: auto;
+      }
+      table.print-table th,
+      table.print-table td {
+        border: 1px solid #1e293b !important;
+        padding: 4px 6px !important;
+        font-size: 8.5pt !important;
+        text-align: left;
+      }
+      table.print-table th {
+        background-color: #e2e8f0 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+        font-weight: 700;
+      }
+      .page-break {
+        page-break-before: always;
+      }
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-blue-700 selection:text-white">
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toast-container" class="no-print fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- CUSTOM MODAL DIALOG (Replaces alert & confirm) -->
+  <div id="custom-modal" class="no-print fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200 animate-[fadeIn_0.15s_ease-out]">
+      <div class="p-5 border-b border-slate-100 flex items-center gap-3">
+        <div id="modal-icon-wrap" class="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+          <i data-lucide="info" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h3 id="modal-title" class="font-bold text-slate-900 text-base">Konfirmasi</h3>
+          <p id="modal-subtitle" class="text-xs text-slate-500">Sistem Pemeriksaan Labkom</p>
+        </div>
+      </div>
+      <div class="p-5">
+        <p id="modal-message" class="text-sm text-slate-600 leading-relaxed"></p>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
+        <button id="modal-cancel-btn" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-200/70 transition">Batal</button>
+        <button id="modal-confirm-btn" class="px-4 py-2 rounded-xl text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 shadow-sm transition">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 1. LOGIN VIEW                                                         -->
+  <!-- ===================================================================== -->
+  <div id="login-view" class="no-print min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-blue-950 to-slate-900 p-4">
+    <div class="w-full max-w-md">
+      <!-- Brand Card -->
+      <div class="bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200/80">
+        <div class="bg-gradient-to-r from-slate-900 to-blue-900 p-7 text-center text-white relative overflow-hidden">
+          <div class="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-blue-500/10 blur-xl"></div>
+          <div class="w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center mx-auto mb-4 shadow-lg">
+            <i data-lucide="monitor-check" class="w-8 h-8 text-blue-300"></i>
+          </div>
+          <h1 class="text-lg sm:text-xl font-extrabold tracking-tight leading-snug">
+            SISTEM PEMERIKSAAN<br>LABORATORIUM KOMPUTER
+          </h1>
+          <p class="text-xs text-blue-200 mt-1.5 font-medium">Monitoring Inventaris & Kondisi Perangkat Sekolah</p>
+        </div>
+
+        <form id="login-form" class="p-6 sm:p-8 space-y-5">
+          <div id="login-error" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center gap-2.5">
+            <i data-lucide="alert-circle" class="w-4 h-4 shrink-0 text-red-600"></i>
+            <span id="login-error-text">Username atau Password salah!</span>
+          </div>
+
+          <div>
+            <label for="login-username" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Username</label>
+            <div class="relative">
+              <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">
+                <i data-lucide="user" class="w-4 h-4"></i>
+              </span>
+              <input type="text" id="login-username" required autocomplete="username" placeholder="Masukkan username"
+                class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 transition bg-slate-50 focus:bg-white">
+            </div>
+          </div>
+
+          <div>
+            <label for="login-password" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Password</label>
+            <div class="relative">
+              <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">
+                <i data-lucide="lock" class="w-4 h-4"></i>
+              </span>
+              <input type="password" id="login-password" required autocomplete="current-password" placeholder="Masukkan password"
+                class="w-full pl-10 pr-11 py-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 transition bg-slate-50 focus:bg-white">
+              <button type="button" id="toggle-pwd-btn" class="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600">
+                <i data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label for="login-officer" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Nama Petugas Pemeriksa</label>
+            <div class="relative">
+              <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">
+                <i data-lucide="badge-check" class="w-4 h-4"></i>
+              </span>
+              <input type="text" id="login-officer" value="Petugas Labkom" placeholder="Nama lengkap petugas"
+                class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 transition bg-slate-50 focus:bg-white">
+            </div>
+          </div>
+
+          <button type="submit" class="w-full py-3.5 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 active:bg-blue-900 text-white font-semibold text-sm shadow-lg shadow-blue-700/25 transition flex items-center justify-center gap-2">
+            <span>Masuk ke Sistem</span>
+            <i data-lucide="arrow-right" class="w-4 h-4"></i>
+          </button>
+
+          <div class="pt-3 border-t border-slate-100 text-center">
+            <p class="text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
+              <i data-lucide="shield-check" class="w-3.5 h-3.5 text-slate-400"></i>
+              <span>Akses Terbatas • Khusus Petugas Laboratorium Sekolah</span>
+            </p>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 2. MAIN APPLICATION SHELL                                             -->
+  <!-- ===================================================================== -->
+  <div id="app-shell" class="no-print hidden min-h-screen flex flex-col lg:flex-row">
+    
+    <!-- MOBILE HEADER -->
+    <header class="lg:hidden sticky top-0 z-30 bg-slate-900 text-white px-4 py-3 flex items-center justify-between shadow-md">
+      <div class="flex items-center gap-2.5">
+        <button id="mobile-menu-btn" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white transition" aria-label="Menu">
+          <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+        <div>
+          <h1 class="font-bold text-sm leading-tight tracking-tight">PEMERIKSAAN LABKOM</h1>
+          <p id="mobile-subtitle" class="text-[11px] text-blue-300">Dashboard Utama</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="mobile-officer-badge" class="hidden sm:inline-flex items-center gap-1 text-xs bg-slate-800 px-2.5 py-1 rounded-lg text-slate-200 border border-slate-700">
+          <i data-lucide="user-check" class="w-3.5 h-3.5 text-blue-400"></i>
+          <span class="officer-name-display">Petugas</span>
+        </span>
+        <button onclick="handleLogout()" class="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 transition" title="Keluar">
+          <i data-lucide="log-out" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- MOBILE DRAWER OVERLAY -->
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-40 hidden lg:hidden"></div>
+
+    <!-- SIDEBAR NAVIGATION (Desktop Fixed, Mobile Drawer) -->
+    <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-72 bg-slate-900 text-slate-100 flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0 border-r border-slate-800 shrink-0">
+      <div>
+        <!-- Sidebar Brand -->
+        <div class="p-5 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/30 shrink-0">
+              <i data-lucide="monitor-check" class="w-5 h-5 text-white"></i>
+            </div>
+            <div>
+              <span class="block font-extrabold text-sm tracking-tight text-white leading-tight">LABKOM CHECK</span>
+              <span id="sidebar-total-summary" class="block text-[11px] text-slate-400 font-medium">5 Lab • 106 Unit PC</span>
+            </div>
+          </div>
+          <button id="close-sidebar-btn" class="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+
+        <!-- Active Officer Profile Box -->
+        <div class="px-4 pt-4">
+          <div class="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[10px] font-semibold uppercase tracking-wider text-blue-400">Petugas Aktif</span>
+              <button onclick="promptChangeOfficer()" class="text-[11px] text-slate-400 hover:text-white underline">Ubah</button>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="w-7 h-7 rounded-lg bg-blue-900/80 text-blue-300 flex items-center justify-center font-bold text-xs shrink-0">
+                <i data-lucide="user" class="w-3.5 h-3.5"></i>
+              </div>
+              <p class="text-xs font-semibold text-white truncate officer-name-display">Petugas Labkom</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Navigation Menu -->
+        <nav class="p-4 space-y-1.5">
+          <p class="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">Menu Utama</p>
+          
+          <button data-nav="dashboard" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i>
+            <span>Dashboard Utama</span>
+          </button>
+
+          <button data-nav="inspection" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="clipboard-check" class="w-4 h-4 shrink-0"></i>
+            <span>Pemeriksaan Lab</span>
+          </button>
+
+          <button data-nav="inventory" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="server" class="w-4 h-4 shrink-0"></i>
+            <span>Inventaris Lab</span>
+          </button>
+
+          <button data-nav="schedule" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="calendar-days" class="w-4 h-4 shrink-0"></i>
+            <span>Jadwal Pemeriksaan</span>
+          </button>
+
+          <button data-nav="reports" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="file-bar-chart-2" class="w-4 h-4 shrink-0"></i>
+            <span>Laporan & Riwayat</span>
+          </button>
+
+          <button data-nav="print-export" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="printer" class="w-4 h-4 shrink-0"></i>
+            <span>Cetak & Ekspor</span>
+          </button>
+
+          <p class="px-3 pt-4 text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">Sistem & Data</p>
+
+          <button data-nav="backup" class="nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left">
+            <i data-lucide="database-backup" class="w-4 h-4 shrink-0"></i>
+            <span>Backup & Restore</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Sidebar Footer -->
+      <div class="p-4 border-t border-slate-800 space-y-2">
+        <div class="px-3 py-2 rounded-xl bg-slate-950/60 text-[11px] text-slate-400 flex items-center justify-between">
+          <span>Penyimpanan Lokal</span>
+          <span class="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Aktif
+          </span>
+        </div>
+        <button onclick="handleLogout()" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-semibold transition">
+          <i data-lucide="log-out" class="w-4 h-4"></i>
+          <span>Keluar / Logout</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT AREA -->
+    <main class="flex-1 min-w-0 flex flex-col pb-20 lg:pb-8">
+      
+      <!-- Top Context Bar (Desktop) -->
+      <div class="hidden lg:flex items-center justify-between bg-white border-b border-slate-200 px-8 py-4 sticky top-0 z-20">
+        <div>
+          <h2 id="page-title" class="text-lg font-bold text-slate-900">Dashboard Utama</h2>
+          <p id="page-subtitle" class="text-xs text-slate-500">Ringkasan kondisi perangkat keras seluruh laboratorium komputer sekolah</p>
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="text-right">
+            <p id="header-date-display" class="text-xs font-semibold text-slate-800">-</p>
+            <p id="header-semester-display" class="text-[11px] font-medium text-blue-700">-</p>
+          </div>
+          <div class="h-8 w-px bg-slate-200"></div>
+          <button onclick="navigateTo('inspection')" class="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold shadow-sm transition flex items-center gap-1.5">
+            <i data-lucide="plus-circle" class="w-4 h-4"></i>
+            <span>Mulai Pemeriksaan</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- DYNAMIC VIEW CONTAINER -->
+      <div class="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+
+        <!-- =============================================================== -->
+        <!-- VIEW 1: DASHBOARD UTAMA                                         -->
+        <!-- =============================================================== -->
+        <section id="view-dashboard" class="app-view space-y-6">
+          
+          <!-- Welcome / Schedule Banner -->
+          <div class="bg-gradient-to-r from-slate-900 via-blue-900 to-blue-800 rounded-2xl p-5 sm:p-6 text-white shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/10 text-blue-200 text-xs font-medium">
+                <i data-lucide="calendar-clock" class="w-3.5 h-3.5"></i>
+                <span id="dash-today-str">Memuat tanggal...</span>
+              </div>
+              <h3 class="text-lg sm:text-xl font-bold tracking-tight pt-1">Sistem Pemeriksaan Laboratorium Komputer</h3>
+              <p class="text-xs sm:text-sm text-blue-100/90">
+                Jadwal Pemeriksaan Berikutnya: <strong id="dash-next-schedule" class="text-white underline decoration-blue-400">-</strong>
+              </p>
+            </div>
+            <div class="flex flex-wrap gap-2.5 shrink-0">
+              <button onclick="navigateTo('inspection')" class="px-4 py-2.5 rounded-xl bg-white text-blue-900 hover:bg-blue-50 font-semibold text-xs sm:text-sm shadow transition flex items-center gap-2">
+                <i data-lucide="clipboard-check" class="w-4 h-4"></i>
+                <span>Periksa Lab Sekarang</span>
+              </button>
+              <button onclick="navigateTo('print-export')" class="px-4 py-2.5 rounded-xl bg-blue-700/60 hover:bg-blue-700 text-white border border-blue-400/30 font-medium text-xs sm:text-sm transition flex items-center gap-2">
+                <i data-lucide="printer" class="w-4 h-4"></i>
+                <span>Cetak Laporan</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Filter Periode Dashboard -->
+          <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <i data-lucide="filter" class="w-4 h-4 text-blue-700"></i>
+              <span>Sumber Statistik Dashboard:</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="dash-period-filter" onchange="renderDashboard()" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600">
+                <option value="latest_per_lab">Pemeriksaan Terakhir Tiap Lab (Status Terkini)</option>
+                <option value="today">Pemeriksaan Hari Ini</option>
+                <option value="all_history">Akumulasi Seluruh Riwayat Pemeriksaan</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 6 Stat Cards Grid -->
+          <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
+            <!-- Total Lab -->
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-slate-500">Total Lab</span>
+                <div class="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center">
+                  <i data-lucide="building-2" class="w-4 h-4"></i>
+                </div>
+              </div>
+              <p class="text-2xl font-extrabold text-slate-900">5 <span class="text-xs font-normal text-slate-500">Lab</span></p>
+              <p class="text-[11px] text-slate-400 mt-1">Lab 1 s/d Lab 5</p>
+            </div>
+
+            <!-- Total Komputer -->
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-slate-500">Total Komputer</span>
+                <div class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center">
+                  <i data-lucide="monitor" class="w-4 h-4"></i>
+                </div>
+              </div>
+              <p class="text-2xl font-extrabold text-slate-900"><span id="dash-total-pc-val">106</span> <span class="text-xs font-normal text-slate-500">PC</span></p>
+              <p id="dash-total-comp-val" class="text-[11px] text-slate-400 mt-1">742 Total Komponen</p>
+            </div>
+
+            <!-- Komponen Diperiksa -->
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-slate-500">Diperiksa</span>
+                <div class="w-8 h-8 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center">
+                  <i data-lucide="check-square" class="w-4 h-4"></i>
+                </div>
+              </div>
+              <p id="stat-checked-comp" class="text-2xl font-extrabold text-slate-900">0</p>
+              <p id="stat-checked-pc" class="text-[11px] text-slate-400 mt-1">0 Unit PC terdata</p>
+            </div>
+
+            <!-- Kondisi Baik -->
+            <div class="bg-white p-4 rounded-2xl border border-emerald-200/80 shadow-xs">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-emerald-700">Kondisi Baik</span>
+                <div class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <i data-lucide="shield-check" class="w-4 h-4"></i>
+                </div>
+              </div>
+              <p id="stat-good-comp" class="text-2xl font-extrabold text-emerald-600">0</p>
+              <p id="stat-good-pct" class="text-[11px] text-emerald-600/80 mt-1">0% dari diperiksa</p>
+            </div>
+
+            <!-- Kondisi Rusak -->
+            <div class="bg-white p-4 rounded-2xl border border-red-200/80 shadow-xs">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-red-700">Kondisi Rusak</span>
+                <div class="w-8 h-8 rounded-lg bg-red-50 text-red-600 flex items-center justify-center">
+                  <i data-lucide="alert-triangle" class="w-4 h-4"></i>
+                </div>
+              </div>
+              <p id="stat-broken-comp" class="text-2xl font-extrabold text-red-600">0</p>
+              <p id="stat-repair-comp" class="text-[11px] text-amber-600 mt-1">+0 dlm perbaikan</p>
+            </div>
+
+            <!-- Tidak Ada / Hilang -->
+            <div class="bg-white p-4 rounded-2xl border border-slate-300 shadow-xs">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-slate-700">Tidak Ada</span>
+                <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center">
+                  <i data-lucide="help-circle" class="w-4 h-4"></i>
+                </div>
+              </div>
+              <p id="stat-missing-comp" class="text-2xl font-extrabold text-slate-800">0</p>
+              <p id="stat-moved-comp" class="text-[11px] text-blue-600 mt-1">+0 dipindah</p>
+            </div>
+          </div>
+
+          <!-- Status Pemeriksaan Per Laboratorium (5 Labs) -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Status Pemeriksaan Masing-Masing Laboratorium</h3>
+                <p class="text-xs text-slate-500">Klik tombol aksi untuk memulai atau melanjutkan pemeriksaan per laboratorium</p>
+              </div>
+              <span id="dash-lab-total-pill" class="text-xs font-medium text-slate-500 bg-slate-100 px-3 py-1 rounded-full self-start sm:self-auto">
+                Total: 106 Unit PC
+              </span>
+            </div>
+            <div id="dash-lab-cards" class="p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+              <!-- Rendered by JS -->
+            </div>
+          </div>
+
+          <!-- Charts & Frequent Issues Row -->
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Chart 1: Bar Chart per Lab -->
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs lg:col-span-2 flex flex-col">
+              <div class="flex items-center justify-between mb-4">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm sm:text-base">Grafik Kondisi Komponen per Laboratorium</h3>
+                  <p class="text-xs text-slate-500">Perbandingan jumlah komponen Baik, Rusak, Perbaikan, dan Hilang</p>
+                </div>
+              </div>
+              <div class="relative h-64 w-full flex-1">
+                <canvas id="labConditionChart"></canvas>
+              </div>
+            </div>
+
+            <!-- Chart 2: Doughnut Summary -->
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col">
+              <div class="mb-4">
+                <h3 class="font-bold text-slate-900 text-sm sm:text-base">Proporsi Kondisi Keseluruhan</h3>
+                <p class="text-xs text-slate-500">Persentase status seluruh komponen terperiksa</p>
+              </div>
+              <div class="relative h-56 w-full flex items-center justify-center">
+                <canvas id="overallPieChart"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- Riwayat Barang yang Sering Mengalami Kerusakan -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center">
+                  <i data-lucide="wrench" class="w-4 h-4"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm sm:text-base">Riwayat Komponen yang Sering Bermasalah</h3>
+                  <p class="text-xs text-slate-500">Akumulasi frekuensi komponen berstatus Rusak, Perbaikan, atau Hilang dari seluruh sesi</p>
+                </div>
+              </div>
+            </div>
+            <div id="frequent-issues-list" class="p-5">
+              <!-- Rendered by JS -->
+            </div>
+          </div>
+
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- VIEW 2: FORM & TABEL PEMERIKSAAN LABORATORIUM                   -->
+        <!-- =============================================================== -->
+        <section id="view-inspection" class="app-view hidden space-y-5">
+          
+          <!-- Session & Lab Control Panel -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 class="font-bold text-slate-900 text-base sm:text-lg">Lembar Pemeriksaan Perangkat Lab</h3>
+                  <span id="insp-status-badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700">Belum Diperiksa</span>
+                </div>
+                <p class="text-xs text-slate-500 mt-0.5">Setiap kombinasi Tanggal + Semester + Laboratorium tersimpan terpisah tanpa menimpa riwayat lama.</p>
+              </div>
+              <div class="flex items-center gap-2 text-xs text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/80">
+                <i data-lucide="key" class="w-3.5 h-3.5 text-blue-600"></i>
+                <span>ID Sesi: <strong id="insp-session-key" class="font-mono text-slate-800">-</strong></span>
+              </div>
+            </div>
+
+            <!-- Form Selectors -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Pilih Laboratorium</label>
+                <select id="insp-lab-select" onchange="loadInspectionSession()" class="lab-dynamic-select w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                  <option value="lab1">Lab 1 (20 Unit PC)</option>
+                  <option value="lab2">Lab 2 (20 Unit PC)</option>
+                  <option value="lab3">Lab 3 (23 Unit PC)</option>
+                  <option value="lab4">Lab 4 (29 Unit PC)</option>
+                  <option value="lab5">Lab 5 (14 Unit PC)</option>
+                </select>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Tanggal Pemeriksaan</label>
+                <input type="date" id="insp-date-input" onchange="onInspectionDateChange()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                <p id="insp-day-name" class="text-[11px] font-medium text-blue-700 mt-1">Hari: -</p>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nama Petugas Pemeriksa</label>
+                <input type="text" id="insp-officer-input" placeholder="Nama petugas..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+              </div>
+            </div>
+
+            <!-- Catatan Umum Laboratorium -->
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Catatan Umum Laboratorium (Kebersihan, AC, Jaringan, Kelistrikan, dll.)</label>
+              <input type="text" id="insp-general-notes" placeholder="Contoh: Ruang bersih, AC berfungsi baik, koneksi internet lancar..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+            </div>
+
+            <!-- Quick Actions & Legend -->
+            <div class="pt-2 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="btn-set-all-good" onclick="setAllLabComponentsGood()" class="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition flex items-center gap-1.5">
+                  <i data-lucide="check-check" class="w-4 h-4"></i>
+                  <span>Set Semua Komponen "Baik"</span>
+                </button>
+                <div class="relative">
+                  <input type="text" id="insp-pc-search" oninput="filterInspectionPCs()" placeholder="Cari No. PC (mis. 05)..." class="pl-8 pr-3 py-2 rounded-xl border border-slate-300 text-xs w-44 focus:outline-none focus:ring-2 focus:ring-blue-600">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5"></i>
+                </div>
+              </div>
+
+              <!-- Condition Legend -->
+              <div class="flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                <span class="text-slate-500">Keterangan:</span>
+                <span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold">Baik</span>
+                <span class="px-2 py-0.5 rounded-md bg-red-100 text-red-800 font-semibold">Rusak</span>
+                <span class="px-2 py-0.5 rounded-md bg-slate-800 text-white font-semibold">Hilang / Tidak Ada</span>
+                <span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-semibold">Perbaikan</span>
+                <span class="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 font-semibold">Dipindah</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Locked Banner if Completed -->
+          <div id="insp-locked-banner" class="hidden bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                <i data-lucide="lock" class="w-4 h-4"></i>
+              </div>
+              <div>
+                <h4 class="text-sm font-bold text-blue-950">Pemeriksaan Ini Berstatus "Selesai"</h4>
+                <p class="text-xs text-blue-700">Data telah dikunci untuk menjaga keakuratan laporan. Klik tombol <strong>Edit Pemeriksaan</strong> jika ingin melakukan perubahan.</p>
+              </div>
+            </div>
+            <button type="button" onclick="unlockInspectionForEdit()" class="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold shadow-xs transition flex items-center gap-1.5 self-start sm:self-auto shrink-0">
+              <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
+              <span>Edit Pemeriksaan</span>
+            </button>
+          </div>
+
+          <!-- Live Summary Strip -->
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div class="bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span class="text-xs text-slate-500">Baik</span>
+              <span id="live-count-baik" class="font-bold text-sm text-emerald-600">0</span>
+            </div>
+            <div class="bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span class="text-xs text-slate-500">Rusak</span>
+              <span id="live-count-rusak" class="font-bold text-sm text-red-600">0</span>
+            </div>
+            <div class="bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span class="text-xs text-slate-500">Hilang</span>
+              <span id="live-count-hilang" class="font-bold text-sm text-slate-800">0</span>
+            </div>
+            <div class="bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span class="text-xs text-slate-500">Perbaikan</span>
+              <span id="live-count-perbaikan" class="font-bold text-sm text-amber-600">0</span>
+            </div>
+            <div class="bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center justify-between col-span-2 sm:col-span-1">
+              <span class="text-xs text-slate-500">Dipindah</span>
+              <span id="live-count-dipindah" class="font-bold text-sm text-blue-600">0</span>
+            </div>
+          </div>
+
+          <!-- PC Inspection List Container -->
+          <div id="inspection-pc-container" class="space-y-3">
+            <!-- Dynamically rendered PC cards / rows -->
+          </div>
+
+          <!-- Sticky Bottom Action Bar -->
+          <div class="sticky bottom-16 lg:bottom-4 z-20 bg-white/95 backdrop-blur-md border border-slate-200 shadow-xl rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div class="text-xs text-slate-600">
+              Menampilkan <strong id="insp-pc-count-label">20</strong> Unit PC • <span id="insp-total-comp-label">140</span> Komponen Wajib
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2.5 w-full sm:w-auto">
+              <button type="button" id="btn-edit-insp" onclick="unlockInspectionForEdit()" class="hidden px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs sm:text-sm font-semibold shadow-sm transition flex items-center gap-1.5">
+                <i data-lucide="edit-3" class="w-4 h-4"></i>
+                <span>Edit Pemeriksaan</span>
+              </button>
+              <button type="button" id="btn-save-insp" onclick="saveInspectionData('Sedang Diperiksa')" class="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs sm:text-sm font-semibold shadow-sm transition flex items-center justify-center gap-1.5">
+                <i data-lucide="save" class="w-4 h-4"></i>
+                <span>Simpan Pemeriksaan</span>
+              </button>
+              <button type="button" id="btn-finish-insp" onclick="confirmFinishInspection()" class="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold shadow-md shadow-blue-700/20 transition flex items-center justify-center gap-1.5">
+                <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+                <span>Selesaikan Pemeriksaan</span>
+              </button>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- VIEW 2B: INVENTARIS & PENAMBAHAN PERANGKAT LABORATORIUM         -->
+        <!-- =============================================================== -->
+        <section id="view-inventory" class="app-view hidden space-y-6">
+          
+          <!-- Ringkasan Kapasitas 5 Lab -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div>
+                <h3 class="font-bold text-slate-900 text-base sm:text-lg">Kapasitas Unit PC & Inventaris Per Laboratorium</h3>
+                <p class="text-xs text-slate-500">Penambahan unit PC otomatis memperbarui daftar unit pada lembar pemeriksaan dan dashboard utama.</p>
+              </div>
+              <div class="px-3.5 py-2 rounded-xl bg-blue-900 text-white text-xs font-bold self-start sm:self-auto">
+                Total Keseluruhan: <span id="inv-grand-total-pc">106</span> Unit PC (<span id="inv-grand-total-comp">742</span> Komponen)
+              </div>
+            </div>
+
+            <div id="inv-lab-summary-cards" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+              <!-- Rendered by JS -->
+            </div>
+          </div>
+
+          <!-- Form Tambah Perangkat Inventaris per Laboratorium -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+            <div class="flex items-center gap-3 pb-3 border-b border-slate-100">
+              <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                <i data-lucide="package-plus" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h4 class="font-bold text-slate-900 text-base">Tambah Perangkat Inventaris ke Laboratorium</h4>
+                <p class="text-xs text-slate-500">Pilih jenis perangkat yang ditambahkan pada masing-masing laboratorium (PC, Mouse, Keyboard, Monitor, Kabel Power PC, Kabel Power Monitor, atau Kabel VGA/HDMI)</p>
+              </div>
+            </div>
+
+            <form id="add-device-inventory-form" onsubmit="handleAddInventoryDevice(event)" class="space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Laboratorium Tujuan</label>
+                  <select id="inv-target-lab" onchange="updateInventoryPreviewCode()" class="lab-dynamic-select w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                    <option value="lab1">Lab 1 (20 Unit PC)</option>
+                    <option value="lab2">Lab 2 (20 Unit PC)</option>
+                    <option value="lab3">Lab 3 (23 Unit PC)</option>
+                    <option value="lab4">Lab 4 (29 Unit PC)</option>
+                    <option value="lab5">Lab 5 (14 Unit PC)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Pilihan Perangkat Ditambahkan</label>
+                  <select id="inv-device-type" onchange="updateInventoryPreviewCode()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                    <option value="PC">PC (Unit Komputer / CPU)</option>
+                    <option value="Mouse">Mouse</option>
+                    <option value="Keyboard">Keyboard</option>
+                    <option value="Monitor">Monitor</option>
+                    <option value="Kabel Power PC">Kabel Power PC</option>
+                    <option value="Kabel Power Monitor">Kabel Power Monitor</option>
+                    <option value="Kabel VGA / HDMI">Kabel VGA / HDMI</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Jumlah Unit</label>
+                  <input type="number" id="inv-add-qty" min="1" max="100" value="1" required oninput="updateInventoryPreviewCode()"
+                    class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Tanggal Penambahan</label>
+                  <input type="date" id="inv-add-date" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                </div>
+              </div>
+
+              <div id="inv-preview-banner" class="p-3 rounded-xl bg-blue-50/80 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <span id="inv-preview-label" class="text-blue-900 font-medium">Penambahan unit PC baru otomatis menambah daftar PC di lembar pemeriksaan:</span>
+                <strong id="inv-preview-pc-range" class="font-mono font-bold text-blue-800 bg-white px-2.5 py-1 rounded-lg border border-blue-200 self-start sm:self-auto">PC 21 (1 Unit)</strong>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Spesifikasi / Merk & Keterangan</label>
+                  <input type="text" id="inv-add-specs" placeholder="Contoh: Logitech B100 / Kabel Power 1.5m / PC Core i5 RAM 8GB (Pengadaan 2026)"
+                    class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Petugas Pencatat</label>
+                  <input type="text" id="inv-add-officer" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-800 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none">
+                </div>
+              </div>
+
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <div class="text-xs text-slate-500">
+                  Total Perangkat Tambahan Tercatat (Non-PC): <strong id="inv-total-spare-count" class="text-emerald-700 font-bold">0 Unit</strong>
+                </div>
+                <button type="submit" class="w-full sm:w-auto py-3 px-6 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-sm shadow-md shadow-blue-700/20 transition flex items-center justify-center gap-2">
+                  <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                  <span>Simpan Penambahan Perangkat</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Riwayat Penambahan Unit PC & Perangkat Inventaris -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Riwayat Penambahan Perangkat & Inventaris Lab</h3>
+                <p class="text-xs text-slate-500">Log permanen penambahan unit PC baru dan perangkat tambahan di setiap laboratorium</p>
+              </div>
+              <div class="flex flex-wrap gap-2 self-start sm:self-auto">
+                <select id="inv-device-filter" onchange="renderInventoryView()" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50">
+                  <option value="all">Semua Jenis Perangkat</option>
+                  <option value="PC">PC</option>
+                  <option value="Mouse">Mouse</option>
+                  <option value="Keyboard">Keyboard</option>
+                  <option value="Monitor">Monitor</option>
+                  <option value="Kabel Power PC">Kabel Power PC</option>
+                  <option value="Kabel Power Monitor">Kabel Power Monitor</option>
+                  <option value="Kabel VGA / HDMI">Kabel VGA / HDMI</option>
+                </select>
+                <select id="inv-history-filter" onchange="renderInventoryView()" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50">
+                  <option value="all">Semua Laboratorium</option>
+                  <option value="lab1">Lab 1</option>
+                  <option value="lab2">Lab 2</option>
+                  <option value="lab3">Lab 3</option>
+                  <option value="lab4">Lab 4</option>
+                  <option value="lab5">Lab 5</option>
+                </select>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
+                    <th class="py-3.5 px-4">Tanggal</th>
+                    <th class="py-3.5 px-4">Laboratorium</th>
+                    <th class="py-3.5 px-4">Jenis Perangkat</th>
+                    <th class="py-3.5 px-4">Jumlah & Nomor Unit</th>
+                    <th class="py-3.5 px-4">Spesifikasi & Keterangan</th>
+                    <th class="py-3.5 px-4">Petugas</th>
+                    <th class="py-3.5 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="inv-history-tbody" class="divide-y divide-slate-100 text-xs">
+                  <!-- Rendered by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- VIEW 3: JADWAL PEMERIKSAAN OTOMATIS                             -->
+        <!-- =============================================================== -->
+        <section id="view-schedule" class="app-view hidden space-y-6">
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+              <div>
+                <h3 class="text-lg font-bold text-slate-900">Jadwal Pemeriksaan Otomatis (Senin – Jumat)</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Penjadwalan rutin hari kerja sekolah (Senin – Jumat)</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input type="month" id="sched-month-picker" onchange="renderScheduleView()" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50">
+              </div>
+            </div>
+
+            <!-- Info Kalender & Rekomendasi Rotasi -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 my-5">
+              <div class="p-4 rounded-xl bg-blue-50 border border-blue-100">
+                <span class="text-[11px] font-bold uppercase text-blue-700">Hari & Tanggal Hari Ini</span>
+                <p id="sched-today-detail" class="text-sm font-bold text-slate-900 mt-1">-</p>
+                <p id="sched-year-detail" class="text-xs text-slate-600 mt-0.5">-</p>
+              </div>
+              <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-100">
+                <span class="text-[11px] font-bold uppercase text-emerald-700">Rekomendasi Rotasi Harian</span>
+                <p class="text-xs text-slate-700 mt-1 leading-relaxed">
+                  <strong>Senin:</strong> Lab 1 • <strong>Selasa:</strong> Lab 2 • <strong>Rabu:</strong> Lab 3 • <strong>Kamis:</strong> Lab 4 • <strong>Jumat:</strong> Lab 5 (atau seluruh lab sesuai kebutuhan)
+                </p>
+              </div>
+            </div>
+
+            <!-- Tabel Jadwal Hari Kerja -->
+            <div class="overflow-x-auto rounded-xl border border-slate-200">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-900 text-white text-xs">
+                    <th class="py-3 px-4 font-semibold">Hari</th>
+                    <th class="py-3 px-4 font-semibold">Tanggal Lengkap</th>
+                    <th class="py-3 px-4 font-semibold">Rekomendasi Lab</th>
+                    <th class="py-3 px-4 font-semibold">Progress Pemeriksaan</th>
+                    <th class="py-3 px-4 font-semibold text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="schedule-table-body" class="divide-y divide-slate-200 text-xs sm:text-sm">
+                  <!-- Rendered by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- VIEW 4: LAPORAN PEMERIKSAAN & ANALISIS                          -->
+        <!-- =============================================================== -->
+        <section id="view-reports" class="app-view hidden space-y-6">
+          
+          <!-- Filter Card -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 class="font-bold text-slate-900 text-base">Filter Laporan & Riwayat Pemeriksaan</h3>
+              <button onclick="resetReportFilters()" class="text-xs text-blue-700 hover:underline font-semibold self-start sm:self-auto">Reset Filter</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Laboratorium</label>
+                <select id="rep-filter-lab" onchange="renderReportsView()" class="lab-dynamic-select-all w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium bg-slate-50">
+                  <option value="all">Semua Laboratorium (5 Lab)</option>
+                  <option value="lab1">Lab 1 (20 PC)</option>
+                  <option value="lab2">Lab 2 (20 PC)</option>
+                  <option value="lab3">Lab 3 (23 PC)</option>
+                  <option value="lab4">Lab 4 (29 PC)</option>
+                  <option value="lab5">Lab 5 (14 PC)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Tanggal Spesifik</label>
+                <input type="date" id="rep-filter-date" onchange="renderReportsView()" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium bg-slate-50">
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Bulan & Tahun</label>
+                <input type="month" id="rep-filter-month" onchange="renderReportsView()" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium bg-slate-50">
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Pencarian Cepat</label>
+                <div class="relative">
+                  <input type="text" id="rep-filter-search" oninput="renderReportsView()" placeholder="PC, Petugas, Catatan..." class="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5"></i>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Percentage Summary Bar -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">Persentase Kondisi Berdasarkan Filter</h4>
+            <div id="rep-percentage-bar" class="space-y-3">
+              <!-- Rendered by JS -->
+            </div>
+          </div>
+
+          <!-- Sub-Tabs for Reports -->
+          <div class="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+            <button onclick="switchReportTab('history')" id="rtab-history" class="rep-tab-btn px-4 py-2 rounded-xl text-xs font-semibold bg-blue-700 text-white transition">
+              Riwayat Pemeriksaan (<span id="count-tab-history">0</span>)
+            </button>
+            <button onclick="switchReportTab('damaged')" id="rtab-damaged" class="rep-tab-btn px-4 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition">
+              Daftar PC Rusak & Perbaikan (<span id="count-tab-damaged">0</span>)
+            </button>
+            <button onclick="switchReportTab('missing')" id="rtab-missing" class="rep-tab-btn px-4 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition">
+              Komponen Hilang & Dipindah (<span id="count-tab-missing">0</span>)
+            </button>
+          </div>
+
+          <!-- Tab Content 1: Riwayat Pemeriksaan -->
+          <div id="rep-panel-history" class="rep-panel bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
+                    <th class="py-3.5 px-4">Tanggal & Hari</th>
+                    <th class="py-3.5 px-4">Laboratorium</th>
+                    <th class="py-3.5 px-4">Semester</th>
+                    <th class="py-3.5 px-4">Petugas</th>
+                    <th class="py-3.5 px-4">Ringkasan Kondisi</th>
+                    <th class="py-3.5 px-4">Status</th>
+                    <th class="py-3.5 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="rep-history-tbody" class="divide-y divide-slate-100 text-xs">
+                  <!-- Rendered by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Tab Content 2: Daftar Komputer Rusak -->
+          <div id="rep-panel-damaged" class="rep-panel hidden bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-red-50/70 border-b border-red-100 text-[11px] font-bold uppercase text-red-900">
+                    <th class="py-3.5 px-4">Tanggal</th>
+                    <th class="py-3.5 px-4">Lab & No. PC</th>
+                    <th class="py-3.5 px-4">Komponen Bermasalah</th>
+                    <th class="py-3.5 px-4">Catatan Kerusakan</th>
+                    <th class="py-3.5 px-4">Petugas</th>
+                  </tr>
+                </thead>
+                <tbody id="rep-damaged-tbody" class="divide-y divide-slate-100 text-xs">
+                  <!-- Rendered by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Tab Content 3: Daftar Komponen Hilang / Dipindah -->
+          <div id="rep-panel-missing" class="rep-panel hidden bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-100 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-800">
+                    <th class="py-3.5 px-4">Tanggal</th>
+                    <th class="py-3.5 px-4">Lab & No. PC</th>
+                    <th class="py-3.5 px-4">Komponen Hilang / Dipindah</th>
+                    <th class="py-3.5 px-4">Catatan</th>
+                    <th class="py-3.5 px-4">Petugas</th>
+                  </tr>
+                </thead>
+                <tbody id="rep-missing-tbody" class="divide-y divide-slate-100 text-xs">
+                  <!-- Rendered by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- VIEW 5: CETAK PDF & EKSPOR EXCEL                                -->
+        <!-- =============================================================== -->
+        <section id="view-print-export" class="app-view hidden space-y-6">
+          
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            
+            <!-- Card 1: Cetak Laporan & Checklist PDF (A4) -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-5">
+              <div class="flex items-center gap-3">
+                <div class="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <i data-lucide="printer" class="w-6 h-6"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-900 text-base">Cetak Laporan & Checklist (Format A4 / PDF)</h3>
+                  <p class="text-xs text-slate-500">Siap cetak langsung ke printer atau simpan sebagai file PDF</p>
+                </div>
+              </div>
+
+              <div class="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200/80">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Pilih Laboratorium</label>
+                  <select id="print-lab-select" class="lab-dynamic-select w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
+                    <option value="lab1">Lab 1 (20 Unit PC)</option>
+                    <option value="lab2">Lab 2 (20 Unit PC)</option>
+                    <option value="lab3">Lab 3 (23 Unit PC)</option>
+                    <option value="lab4">Lab 4 (29 Unit PC)</option>
+                    <option value="lab5">Lab 5 (14 Unit PC)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Pilih Tanggal Pemeriksaan</label>
+                  <input type="date" id="print-date-input" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
+                </div>
+              </div>
+
+              <div class="space-y-2.5">
+                <button onclick="triggerPrintSingleLab(false)" class="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2">
+                  <i data-lucide="file-text" class="w-4 h-4"></i>
+                  <span>Cetak Laporan Pemeriksaan Per Laboratorium (PDF)</span>
+                </button>
+
+                <button onclick="triggerPrintSingleLab(true)" class="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2">
+                  <i data-lucide="list-checks" class="w-4 h-4"></i>
+                  <span>Cetak Form Checklist Kosong Per Lab (Manual)</span>
+                </button>
+
+                <button onclick="triggerPrintAllLabs()" class="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border-2 border-slate-300 font-semibold text-xs sm:text-sm transition flex items-center justify-center gap-2">
+                  <i data-lucide="layers" class="w-4 h-4 text-blue-700"></i>
+                  <span>Cetak Laporan Gabungan Seluruh Laboratorium</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Card 2: Ekspor Excel (.XLSX) -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-5 flex flex-col justify-between">
+              <div class="space-y-5">
+                <div class="flex items-center gap-3">
+                  <div class="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                    <i data-lucide="file-spreadsheet" class="w-6 h-6"></i>
+                  </div>
+                  <div>
+                    <h3 class="font-bold text-slate-900 text-base">Ekspor Data ke Microsoft Excel (.XLSX)</h3>
+                    <p class="text-xs text-slate-500">Unduh spreadsheet lengkap dengan rincian per PC & rekap kondisi</p>
+                  </div>
+                </div>
+
+                <div class="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200/80 text-xs text-slate-700 space-y-2">
+                  <p class="font-semibold text-emerald-900">File Excel yang diunduh mencakup:</p>
+                  <ul class="list-disc pl-4 space-y-1 text-slate-600">
+                    <li>Sheet 1: Rekapitulasi Statistik & Kondisi Per Laboratorium</li>
+                    <li>Sheet 2: Rincian Seluruh Unit PC (PC 01 – PC Terakhir) & 7 Komponen</li>
+                    <li>Sheet 3: Daftar Khusus Perangkat Rusak, Perbaikan & Hilang</li>
+                    <li>Lengkap dengan Tanggal, Semester, Petugas, dan Catatan Kerusakan</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="space-y-2.5 pt-2">
+                <button onclick="exportExcelSingleLab()" class="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2">
+                  <i data-lucide="download" class="w-4 h-4"></i>
+                  <span>Unduh Excel Laboratorium Terpilih (.XLSX)</span>
+                </button>
+
+                <button onclick="exportExcelAllLabs()" class="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2">
+                  <i data-lucide="folder-down" class="w-4 h-4 text-emerald-400"></i>
+                  <span>Unduh Excel Gabungan Semua Laboratorium (.XLSX)</span>
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Preview Informasi Format Cetakan -->
+          <div class="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex items-start gap-3">
+            <i data-lucide="info" class="w-5 h-5 text-blue-700 shrink-0 mt-0.5"></i>
+            <div class="text-xs text-blue-900 leading-relaxed">
+              <strong>Tips Simpan ke PDF:</strong> Saat jendela cetak browser terbuka, pilih tujuan (Destination) <strong>"Simpan sebagai PDF / Save as PDF"</strong>, ukuran kertas <strong>A4</strong>, dan aktifkan opsi <em>Background graphics</em> agar tabel terlihat tajam dan rapi.
+            </div>
+          </div>
+
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- VIEW 6: BACKUP, RESTORE & PENGATURAN DATA                       -->
+        <!-- =============================================================== -->
+        <section id="view-backup" class="app-view hidden space-y-6">
+          
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <!-- Backup JSON -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
+              <div class="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
+                <i data-lucide="download-cloud" class="w-6 h-6"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Backup Database Pemeriksaan</h3>
+                <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Unduh seluruh riwayat pemeriksaan dari semua tanggal dan laboratorium ke dalam satu file cadangan (<code class="font-mono text-blue-700">.json</code>). Simpan file ini secara berkala di komputer atau Google Drive sekolah.
+                </p>
+              </div>
+              <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between">
+                <span class="text-slate-600">Total Sesi Tersimpan:</span>
+                <strong id="backup-session-count" class="text-slate-900 font-bold">0 Sesi</strong>
+              </div>
+              <button onclick="downloadBackupJSON()" class="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2">
+                <i data-lucide="hard-drive-download" class="w-4 h-4"></i>
+                <span>Unduh File Backup (.JSON)</span>
+              </button>
+            </div>
+
+            <!-- Restore JSON -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
+              <div class="w-11 h-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                <i data-lucide="upload-cloud" class="w-6 h-6"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Restore / Pulihkan Data</h3>
+                <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Pulihkan riwayat pemeriksaan dari file backup <code class="font-mono text-amber-700">.json</code>. Data baru akan digabungkan secara aman tanpa menghapus riwayat tanggal lain yang sudah ada.
+                </p>
+              </div>
+              <div>
+                <input type="file" id="restore-file-input" accept=".json" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-slate-100 file:text-slate-800 hover:file:bg-slate-200 cursor-pointer border border-slate-200 rounded-xl p-1">
+              </div>
+              <button onclick="handleRestoreJSON()" class="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2">
+                <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                <span>Unggah & Pulihkan Data</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Simulasi Data Contoh & Reset -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h4 class="font-bold text-slate-900 text-sm">Utilitas Pengujian & Pemeliharaan Data</h4>
+              <p class="text-xs text-slate-500 mt-0.5">Isi data contoh pemeriksaan untuk melihat simulasi grafik & laporan, atau hapus seluruh data.</p>
+            </div>
+            <div class="flex flex-wrap gap-2.5 shrink-0">
+              <button onclick="confirmSeedDemoData()" class="px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition flex items-center gap-1.5">
+                <i data-lucide="sparkles" class="w-4 h-4"></i>
+                <span>Isi Data Contoh</span>
+              </button>
+              <button onclick="confirmResetAllData()" class="px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold transition flex items-center gap-1.5">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                <span>Reset Semua Data</span>
+              </button>
+            </div>
+          </div>
+
+        </section>
+
+      </div>
+    </main>
+
+    <!-- MOBILE BOTTOM NAVIGATION BAR -->
+    <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 flex items-center justify-around py-1.5 px-1 shadow-[0_-4px_12px_rgba(0,0,0,0.05)]">
+      <button data-nav="dashboard" class="mobile-nav-item flex flex-col items-center justify-center py-1 px-1.5 rounded-lg text-[10px] font-semibold">
+        <i data-lucide="layout-dashboard" class="w-4 h-4 mb-0.5"></i>
+        <span>Dashboard</span>
+      </button>
+      <button data-nav="inspection" class="mobile-nav-item flex flex-col items-center justify-center py-1 px-1.5 rounded-lg text-[10px] font-semibold">
+        <i data-lucide="clipboard-check" class="w-4 h-4 mb-0.5"></i>
+        <span>Periksa</span>
+      </button>
+      <button data-nav="inventory" class="mobile-nav-item flex flex-col items-center justify-center py-1 px-1.5 rounded-lg text-[10px] font-semibold">
+        <i data-lucide="server" class="w-4 h-4 mb-0.5"></i>
+        <span>Inventaris</span>
+      </button>
+      <button data-nav="schedule" class="mobile-nav-item flex flex-col items-center justify-center py-1 px-1.5 rounded-lg text-[10px] font-semibold">
+        <i data-lucide="calendar-days" class="w-4 h-4 mb-0.5"></i>
+        <span>Jadwal</span>
+      </button>
+      <button data-nav="reports" class="mobile-nav-item flex flex-col items-center justify-center py-1 px-1.5 rounded-lg text-[10px] font-semibold">
+        <i data-lucide="file-bar-chart-2" class="w-4 h-4 mb-0.5"></i>
+        <span>Laporan</span>
+      </button>
+      <button data-nav="print-export" class="mobile-nav-item flex flex-col items-center justify-center py-1 px-1.5 rounded-lg text-[10px] font-semibold">
+        <i data-lucide="printer" class="w-4 h-4 mb-0.5"></i>
+        <span>Cetak</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 3. PRINTABLE A4 REPORT CONTAINER (Hidden on screen, visible on print) -->
+  <!-- ===================================================================== -->
+  <div id="print-area" class="hidden bg-white text-black"></div>
+
+  <!-- ===================================================================== -->
+  <!-- APPLICATION JAVASCRIPT                                                -->
+  <!-- ===================================================================== -->
+  <script>
+    /**
+     * KONFIGURASI UTAMA SISTEM PEMERIKSAAN LABORATORIUM KOMPUTER
+     */
+    const STORAGE_KEY = 'sistem_labkom_data_v1';
+    const AUTH_KEY = 'sistem_labkom_auth_v1';
+
+    const DEFAULT_LABS = [
+      { id: 'lab1', name: 'Laboratorium 1', shortName: 'Lab 1', baseCount: 20, count: 20, defaultDay: 1 }, // Senin
+      { id: 'lab2', name: 'Laboratorium 2', shortName: 'Lab 2', baseCount: 20, count: 20, defaultDay: 2 }, // Selasa
+      { id: 'lab3', name: 'Laboratorium 3', shortName: 'Lab 3', baseCount: 23, count: 23, defaultDay: 3 }, // Rabu
+      { id: 'lab4', name: 'Laboratorium 4', shortName: 'Lab 4', baseCount: 29, count: 29, defaultDay: 4 }, // Kamis
+      { id: 'lab5', name: 'Laboratorium 5', shortName: 'Lab 5', baseCount: 14, count: 14, defaultDay: 5 }  // Jumat
+    ];
+
+    let LABS = JSON.parse(JSON.stringify(DEFAULT_LABS));
+
+    const COMPONENTS = [
+      { id: 'cpu', label: 'PC / CPU', short: 'CPU' },
+      { id: 'monitor', label: 'Monitor', short: 'Monitor' },
+      { id: 'mouse', label: 'Mouse', short: 'Mouse' },
+      { id: 'keyboard', label: 'Keyboard', short: 'Keyboard' },
+      { id: 'pwr_monitor', label: 'Kabel Power Monitor', short: 'Kbl Pwr Mon' },
+      { id: 'pwr_pc', label: 'Kabel Power PC', short: 'Kbl Pwr PC' },
+      { id: 'vga', label: 'Kabel VGA / Display', short: 'Kabel VGA' }
+    ];
+
+    const CONDITIONS = [
+      { value: 'Baik', label: 'Baik', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300', activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs' },
+      { value: 'Rusak', label: 'Rusak', badgeClass: 'bg-red-100 text-red-800 border-red-300', activeClass: 'bg-red-600 text-white border-red-600 shadow-xs' },
+      { value: 'Tidak Ada / Hilang', label: 'Hilang', badgeClass: 'bg-slate-200 text-slate-800 border-slate-400', activeClass: 'bg-slate-800 text-white border-slate-800 shadow-xs' },
+      { value: 'Perbaikan', label: 'Perbaikan', badgeClass: 'bg-amber-100 text-amber-800 border-amber-300', activeClass: 'bg-amber-500 text-white border-amber-500 shadow-xs' },
+      { value: 'Dipindah', label: 'Dipindah', badgeClass: 'bg-blue-100 text-blue-800 border-blue-300', activeClass: 'bg-blue-600 text-white border-blue-600 shadow-xs' }
+    ];
+
+    const HARI_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+    const BULAN_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+    // State Global
+    let appData = {
+      sessions: {}, // Key: `${date}_${semester}_${labId}`
+      labCounts: { lab1: 20, lab2: 20, lab3: 23, lab4: 29, lab5: 14 },
+      inventoryLogs: [] // Riwayat penambahan PC & stok perangkat cadangan
+    };
+
+    let currentSessionDraft = null;
+    let isSessionLocked = false;
+    let activeReportTab = 'history';
+    let barChartInstance = null;
+    let pieChartInstance = null;
+
+    /**
+     * UTILITAS TANGGAL & SEMESTER INDONESIA
+     */
+    function getTodayISO() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function parseLocalDate(isoDateStr) {
+      const [y, m, d] = isoDateStr.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+
+    function formatIndoDateFull(isoDateStr) {
+      if (!isoDateStr) return '-';
+      const dt = parseLocalDate(isoDateStr);
+      const hari = HARI_ID[dt.getDay()];
+      const tgl = dt.getDate();
+      const bulan = BULAN_ID[dt.getMonth()];
+      const tahun = dt.getFullYear();
+      return `${hari}, ${tgl} ${bulan} ${tahun}`;
+    }
+
+    function getDayName(isoDateStr) {
+      const dt = parseLocalDate(isoDateStr);
+      return HARI_ID[dt.getDay()];
+    }
+
+    function detectSemester(isoDateStr) {
+      const dt = isoDateStr ? parseLocalDate(isoDateStr) : new Date();
+      const month = dt.getMonth() + 1; // 1 - 12
+      // Juli (7) - Desember (12) = Ganjil; Januari (1) - Juni (6) = Genap
+      return month >= 7 ? 'Ganjil' : 'Genap';
+    }
+
+    function getNextWorkdayInfo() {
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      while (next.getDay() === 0 || next.getDay() === 6) {
+        next.setDate(next.getDate() + 1);
+      }
+      const iso = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
+      const labMatch = LABS.find(l => l.defaultDay === next.getDay());
+      return {
+        iso,
+        formatted: formatIndoDateFull(iso),
+        recommendedLab: labMatch ? labMatch.shortName : 'Semua Lab'
+      };
+    }
+
+    /**
+     * PENYIMPANAN PERMANEN (LOCALSTORAGE)
+     */
+    function syncLabsFromAppData() {
+      if (!appData.labCounts) {
+        appData.labCounts = { lab1: 20, lab2: 20, lab3: 23, lab4: 29, lab5: 14 };
+      }
+      if (!Array.isArray(appData.inventoryLogs)) {
+        appData.inventoryLogs = [];
+      }
+      LABS.forEach(lab => {
+        const savedCount = Number(appData.labCounts[lab.id]);
+        lab.count = savedCount >= lab.baseCount ? savedCount : lab.baseCount;
+        appData.labCounts[lab.id] = lab.count;
+      });
+      refreshLabDropdownOptions();
+    }
+
+    function getTotalSystemPCs() {
+      return LABS.reduce((sum, l) => sum + l.count, 0);
+    }
+
+    function refreshLabDropdownOptions() {
+      const totalPC = getTotalSystemPCs();
+      const sidebarSummary = document.getElementById('sidebar-total-summary');
+      if (sidebarSummary) {
+        sidebarSummary.textContent = `5 Lab • ${totalPC} Unit PC`;
+      }
+
+      document.querySelectorAll('.lab-dynamic-select').forEach(sel => {
+        const currentVal = sel.value || 'lab1';
+        sel.innerHTML = LABS.map(l => `<option value="${l.id}">${l.shortName} (${l.count} Unit PC)</option>`).join('');
+        sel.value = currentVal;
+      });
+
+      document.querySelectorAll('.lab-dynamic-select-all').forEach(sel => {
+        const currentVal = sel.value || 'all';
+        sel.innerHTML = `<option value="all">Semua Laboratorium (5 Lab • ${totalPC} PC)</option>` +
+          LABS.map(l => `<option value="${l.id}">${l.shortName} (${l.count} PC)</option>`).join('');
+        sel.value = currentVal;
+      });
+    }
+
+    function loadDatabase() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.sessions === 'object') {
+            appData = {
+              sessions: parsed.sessions || {},
+              labCounts: parsed.labCounts || { lab1: 20, lab2: 20, lab3: 23, lab4: 29, lab5: 14 },
+              inventoryLogs: Array.isArray(parsed.inventoryLogs) ? parsed.inventoryLogs : []
+            };
+          }
+        }
+      } catch (err) {
+        console.error('Gagal memuat data:', err);
+      }
+      syncLabsFromAppData();
+    }
+
+    function saveDatabase() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+      } catch (err) {
+        showToast('Gagal menyimpan ke penyimpanan browser. Memori mungkin penuh.', 'error');
+      }
+    }
+
+    /**
+     * NOTIFIKASI TOAST & CUSTOM MODAL
+     */
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const colors = {
+        success: 'bg-slate-900 text-white border-emerald-500',
+        error: 'bg-red-700 text-white border-red-400',
+        info: 'bg-blue-800 text-white border-blue-400'
+      };
+      const iconName = type === 'success' ? 'check-circle' : (type === 'error' ? 'alert-circle' : 'info');
+
+      toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl border-l-4 text-xs sm:text-sm font-medium transition-all duration-200 ${colors[type] || colors.success}`;
+      toast.innerHTML = `
+        <i data-lucide="${iconName}" class="w-4 h-4 shrink-0"></i>
+        <span class="flex-1">${message}</span>
+      `;
+      container.appendChild(toast);
+      lucide.createIcons({ nodes: [toast] });
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-6px)';
+        setTimeout(() => toast.remove(), 200);
+      }, 3200);
+    }
+
+    function showConfirmModal({ title, subtitle = 'Konfirmasi Tindakan', message, confirmText = 'Ya, Lanjutkan', isDanger = false, onConfirm }) {
+      const modal = document.getElementById('custom-modal');
+      const titleEl = document.getElementById('modal-title');
+      const subEl = document.getElementById('modal-subtitle');
+      const msgEl = document.getElementById('modal-message');
+      const confirmBtn = document.getElementById('modal-confirm-btn');
+      const cancelBtn = document.getElementById('modal-cancel-btn');
+      const iconWrap = document.getElementById('modal-icon-wrap');
+
+      titleEl.textContent = title;
+      subEl.textContent = subtitle;
+      msgEl.textContent = message;
+      confirmBtn.textContent = confirmText;
+
+      if (isDanger) {
+        confirmBtn.className = 'px-4 py-2 rounded-xl text-sm font-semibold text-white bg-red-600 hover:bg-red-700 shadow-sm transition';
+        iconWrap.className = 'w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0';
+      } else {
+        confirmBtn.className = 'px-4 py-2 rounded-xl text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 shadow-sm transition';
+        iconWrap.className = 'w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0';
+      }
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+
+      const close = () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      };
+
+      cancelBtn.onclick = close;
+      confirmBtn.onclick = () => {
+        close();
+        if (onConfirm) onConfirm();
+      };
+    }
+
+    /**
+     * 1. AUTENTIKASI LOGIN & SESI PETUGAS
+     */
+    function checkAuth() {
+      const authRaw = localStorage.getItem(AUTH_KEY);
+      if (authRaw) {
+        try {
+          const auth = JSON.parse(authRaw);
+          if (auth && auth.loggedIn) {
+            enterApp(auth.officerName || 'Petugas Labkom');
+            return;
+          }
+        } catch (e) {}
+      }
+      document.getElementById('login-view').classList.remove('hidden');
+      document.getElementById('app-shell').classList.add('hidden');
+    }
+
+    document.getElementById('login-form').addEventListener('submit', function(e) {
+      e.preventDefault();
+      const user = document.getElementById('login-username').value.trim();
+      const pass = document.getElementById('login-password').value;
+      const officer = document.getElementById('login-officer').value.trim() || 'Petugas Labkom';
+      const errBox = document.getElementById('login-error');
+
+      if (user === 'labkom' && pass === 'Admin123') {
+        errBox.classList.add('hidden');
+        localStorage.setItem(AUTH_KEY, JSON.stringify({
+          loggedIn: true,
+          username: user,
+          officerName: officer,
+          loginTime: new Date().toISOString()
+        }));
+        enterApp(officer);
+        showToast(`Selamat datang, ${officer}!`, 'success');
+      } else {
+        errBox.classList.remove('hidden');
+        document.getElementById('login-error-text').textContent = 'Username atau Password tidak valid. Gunakan labkom / Admin123.';
+      }
+    });
+
+    document.getElementById('toggle-pwd-btn').addEventListener('click', function() {
+      const pwdInput = document.getElementById('login-password');
+      const isPwd = pwdInput.type === 'password';
+      pwdInput.type = isPwd ? 'text' : 'password';
+    });
+
+    function getActiveOfficer() {
+      try {
+        const auth = JSON.parse(localStorage.getItem(AUTH_KEY) || '{}');
+        return auth.officerName || 'Petugas Labkom';
+      } catch (e) {
+        return 'Petugas Labkom';
+      }
+    }
+
+    function updateOfficerDisplay(name) {
+      document.querySelectorAll('.officer-name-display').forEach(el => {
+        el.textContent = name;
+      });
+      const inspOfficer = document.getElementById('insp-officer-input');
+      if (inspOfficer && !inspOfficer.value) {
+        inspOfficer.value = name;
+      }
+    }
+
+    function promptChangeOfficer() {
+      const current = getActiveOfficer();
+      const modal = document.getElementById('custom-modal');
+      document.getElementById('modal-title').textContent = 'Ubah Nama Petugas Aktif';
+      document.getElementById('modal-subtitle').textContent = 'Identitas Pemeriksa Laboratorium';
+      document.getElementById('modal-message').innerHTML = `
+        <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nama Lengkap Petugas:</label>
+        <input type="text" id="new-officer-name-field" value="${current}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none">
+      `;
+      const confirmBtn = document.getElementById('modal-confirm-btn');
+      const cancelBtn = document.getElementById('modal-cancel-btn');
+      confirmBtn.textContent = 'Simpan Nama';
+      confirmBtn.className = 'px-4 py-2 rounded-xl text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 transition';
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+
+      cancelBtn.onclick = () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      };
+      confirmBtn.onclick = () => {
+        const val = document.getElementById('new-officer-name-field').value.trim();
+        if (val) {
+          const auth = JSON.parse(localStorage.getItem(AUTH_KEY) || '{}');
+          auth.officerName = val;
+          localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+          updateOfficerDisplay(val);
+          document.getElementById('insp-officer-input').value = val;
+          showToast('Nama petugas diperbarui.', 'success');
+        }
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      };
+    }
+
+    function handleLogout() {
+      showConfirmModal({
+        title: 'Keluar dari Sistem?',
+        subtitle: 'Sesi Autentikasi',
+        message: 'Data pemeriksaan Anda sudah tersimpan aman di penyimpanan lokal. Anda perlu login kembali untuk masuk.',
+        confirmText: 'Ya, Keluar',
+        isDanger: true,
+        onConfirm: () => {
+          localStorage.removeItem(AUTH_KEY);
+          location.reload();
+        }
+      });
+    }
+
+    /**
+     * INISIALISASI APLIKASI & NAVIGASI
+     */
+    function enterApp(officerName) {
+      document.getElementById('login-view').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      
+      loadDatabase();
+      updateOfficerDisplay(officerName);
+
+      // Set default tanggal & semester di seluruh input
+      const todayISO = getTodayISO();
+      const sem = detectSemester(todayISO);
+
+      document.getElementById('header-date-display').textContent = formatIndoDateFull(todayISO);
+      document.getElementById('header-semester-display').textContent = `Semester ${sem} • Tahun Ajaran ${new Date().getFullYear()}`;
+      
+      document.getElementById('insp-date-input').value = todayISO;
+      document.getElementById('insp-officer-input').value = officerName;
+      document.getElementById('print-date-input').value = todayISO;
+      document.getElementById('sched-month-picker').value = todayISO.slice(0, 7);
+
+      navigateTo('dashboard');
+      lucide.createIcons();
+    }
+
+    const VIEW_META = {
+      'dashboard': { title: 'Dashboard Utama', subtitle: 'Ringkasan kondisi perangkat keras seluruh laboratorium komputer sekolah' },
+      'inspection': { title: 'Pemeriksaan Laboratorium', subtitle: 'Formulir pengecekan kelengkapan & kondisi 7 komponen per unit PC' },
+      'inventory': { title: 'Inventaris & Penambahan Perangkat', subtitle: 'Kelola kapasitas unit PC baru dan stok perangkat cadangan di tiap laboratorium' },
+      'schedule': { title: 'Jadwal Pemeriksaan', subtitle: 'Jadwal otomatis Senin – Jumat serta deteksi Semester Ganjil & Genap' },
+      'reports': { title: 'Laporan & Riwayat', subtitle: 'Analisis riwayat pemeriksaan, daftar perangkat rusak, dan komponen hilang' },
+      'print-export': { title: 'Cetak & Ekspor Laporan', subtitle: 'Cetak dokumen A4 siap PDF atau unduh spreadsheet Microsoft Excel (.xlsx)' },
+      'backup': { title: 'Backup & Restore Data', subtitle: 'Cadangkan database riwayat pemeriksaan & inventaris secara permanen' }
+    };
+
+    function navigateTo(viewId) {
+      // Hide all views
+      document.querySelectorAll('.app-view').forEach(sec => sec.classList.add('hidden'));
+      const target = document.getElementById(`view-${viewId}`);
+      if (target) target.classList.remove('hidden');
+
+      // Update Sidebar & Mobile Nav Active States
+      document.querySelectorAll('.nav-item').forEach(btn => {
+        const active = btn.getAttribute('data-nav') === viewId;
+        btn.className = active
+          ? 'nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition text-left bg-blue-700 text-white shadow-md shadow-blue-950/50'
+          : 'nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-left text-slate-300 hover:bg-slate-800 hover:text-white';
+      });
+
+      document.querySelectorAll('.mobile-nav-item').forEach(btn => {
+        const active = btn.getAttribute('data-nav') === viewId;
+        btn.className = active
+          ? 'mobile-nav-item flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-bold text-blue-700 bg-blue-50'
+          : 'mobile-nav-item flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium text-slate-500 hover:text-slate-900';
+      });
+
+      // Update Header Titles
+      const meta = VIEW_META[viewId] || VIEW_META['dashboard'];
+      document.getElementById('page-title').textContent = meta.title;
+      document.getElementById('page-subtitle').textContent = meta.subtitle;
+      document.getElementById('mobile-subtitle').textContent = meta.title;
+
+      // Close mobile sidebar if open
+      closeMobileSidebar();
+
+      // Render view-specific data
+      if (viewId === 'dashboard') renderDashboard();
+      if (viewId === 'inspection') loadInspectionSession();
+      if (viewId === 'inventory') renderInventoryView();
+      if (viewId === 'schedule') renderScheduleView();
+      if (viewId === 'reports') renderReportsView();
+      if (viewId === 'backup') renderBackupView();
+
+      lucide.createIcons();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // Bind Nav Clicks
+    document.querySelectorAll('[data-nav]').forEach(btn => {
+      btn.addEventListener('click', () => navigateTo(btn.getAttribute('data-nav')));
+    });
+
+    // Mobile Sidebar Drawer Handlers
+    const sidebarEl = document.getElementById('sidebar');
+    const backdropEl = document.getElementById('sidebar-backdrop');
+    document.getElementById('mobile-menu-btn').addEventListener('click', () => {
+      sidebarEl.classList.remove('-translate-x-full');
+      backdropEl.classList.remove('hidden');
+    });
+    function closeMobileSidebar() {
+      sidebarEl.classList.add('-translate-x-full');
+      backdropEl.classList.add('hidden');
+    }
+    document.getElementById('close-sidebar-btn').addEventListener('click', closeMobileSidebar);
+    backdropEl.addEventListener('click', closeMobileSidebar);
+
+    /**
+     * 3 & 4. LOGIKA PEMERIKSAAN LABORATORIUM (MULTI-SESI)
+     */
+    function buildSessionKey(dateStr, semester, labId) {
+      return `${dateStr}_${semester}_${labId}`;
+    }
+
+    function createEmptyLabSession(dateStr, semester, labId) {
+      const lab = LABS.find(l => l.id === labId);
+      const pcs = [];
+      for (let i = 1; i <= lab.count; i++) {
+        const pcNum = String(i).padStart(2, '0');
+        const comps = {};
+        COMPONENTS.forEach(c => {
+          comps[c.id] = 'Baik'; // Default siap diperiksa: Baik agar petugas cepat menandai yang bermasalah
+        });
+        pcs.push({
+          pcNumber: `PC ${pcNum}`,
+          index: i,
+          components: comps,
+          note: ''
+        });
+      }
+      return {
+        sessionKey: buildSessionKey(dateStr, semester, labId),
+        date: dateStr,
+        dayName: getDayName(dateStr),
+        semester: semester,
+        labId: lab.id,
+        labName: lab.name,
+        labShortName: lab.shortName,
+        pcCount: lab.count,
+        officer: document.getElementById('insp-officer-input').value.trim() || getActiveOfficer(),
+        generalNotes: '',
+        status: 'Belum Diperiksa',
+        updatedAt: new Date().toISOString(),
+        pcs: pcs
+      };
+    }
+
+    function onInspectionDateChange() {
+      const dateStr = document.getElementById('insp-date-input').value;
+      if (!dateStr) return;
+      loadInspectionSession();
+    }
+
+    function loadInspectionSession() {
+      const labId = document.getElementById('insp-lab-select').value;
+      const dateStr = document.getElementById('insp-date-input').value || getTodayISO();
+      const semester = detectSemester(dateStr);
+      const key = buildSessionKey(dateStr, semester, labId);
+      const labMeta = LABS.find(l => l.id === labId);
+
+      document.getElementById('insp-day-name').textContent = `Hari: ${formatIndoDateFull(dateStr)} (Semester ${semester})`;
+      document.getElementById('insp-session-key').textContent = key;
+
+      if (appData.sessions[key]) {
+        // Deep clone saved session
+        currentSessionDraft = JSON.parse(JSON.stringify(appData.sessions[key]));
+        // Jika kapasitas PC pada lab bertambah setelah sesi ini dibuat, tambahkan unit PC baru agar ikut muncul
+        if (labMeta && currentSessionDraft.pcs.length < labMeta.count) {
+          for (let i = currentSessionDraft.pcs.length + 1; i <= labMeta.count; i++) {
+            const pcNum = String(i).padStart(2, '0');
+            const comps = {};
+            COMPONENTS.forEach(c => { comps[c.id] = 'Baik'; });
+            currentSessionDraft.pcs.push({
+              pcNumber: `PC ${pcNum}`,
+              index: i,
+              components: comps,
+              note: 'Unit PC tambahan baru'
+            });
+          }
+          currentSessionDraft.pcCount = labMeta.count;
+        }
+      } else {
+        currentSessionDraft = createEmptyLabSession(dateStr, semester, labId);
+      }
+
+      document.getElementById('insp-officer-input').value = currentSessionDraft.officer || getActiveOfficer();
+      document.getElementById('insp-general-notes').value = currentSessionDraft.generalNotes || '';
+      
+      isSessionLocked = currentSessionDraft.status === 'Selesai';
+      updateInspectionLockUI();
+      renderInspectionPCList();
+      updateLiveInspectionCounts();
+    }
+
+    function updateInspectionLockUI() {
+      const status = currentSessionDraft.status;
+      const badge = document.getElementById('insp-status-badge');
+      const lockedBanner = document.getElementById('insp-locked-banner');
+      const btnSave = document.getElementById('btn-save-insp');
+      const btnFinish = document.getElementById('btn-finish-insp');
+      const btnEdit = document.getElementById('btn-edit-insp');
+      const btnSetAll = document.getElementById('btn-set-all-good');
+
+      if (status === 'Selesai') {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+        badge.textContent = 'Selesai';
+      } else if (status === 'Sedang Diperiksa') {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300';
+        badge.textContent = 'Sedang Diperiksa';
+      } else {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-300';
+        badge.textContent = 'Belum Diperiksa';
+      }
+
+      if (isSessionLocked) {
+        lockedBanner.classList.remove('hidden');
+        btnSave.classList.add('hidden');
+        btnFinish.classList.add('hidden');
+        btnEdit.classList.remove('hidden');
+        btnSetAll.disabled = true;
+        btnSetAll.classList.add('opacity-50', 'cursor-not-allowed');
+        document.getElementById('insp-general-notes').disabled = true;
+        document.getElementById('insp-officer-input').disabled = true;
+      } else {
+        lockedBanner.classList.add('hidden');
+        btnSave.classList.remove('hidden');
+        btnFinish.classList.remove('hidden');
+        btnEdit.classList.add('hidden');
+        btnSetAll.disabled = false;
+        btnSetAll.classList.remove('opacity-50', 'cursor-not-allowed');
+        document.getElementById('insp-general-notes').disabled = false;
+        document.getElementById('insp-officer-input').disabled = false;
+      }
+    }
+
+    function unlockInspectionForEdit() {
+      isSessionLocked = false;
+      currentSessionDraft.status = 'Sedang Diperiksa';
+      updateInspectionLockUI();
+      renderInspectionPCList();
+      showToast('Mode edit diaktifkan. Silakan perbarui data pemeriksaan.', 'info');
+    }
+
+    function renderInspectionPCList() {
+      const container = document.getElementById('inspection-pc-container');
+      const searchVal = document.getElementById('insp-pc-search').value.trim().toLowerCase();
+      
+      const filteredPCs = currentSessionDraft.pcs.filter(pc => 
+        pc.pcNumber.toLowerCase().includes(searchVal) || 
+        (pc.note && pc.note.toLowerCase().includes(searchVal))
+      );
+
+      document.getElementById('insp-pc-count-label').textContent = filteredPCs.length;
+      document.getElementById('insp-total-comp-label').textContent = filteredPCs.length * 7;
+
+      if (filteredPCs.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white rounded-2xl p-8 text-center border border-slate-200 text-slate-500 text-sm">
+            Tidak ada unit PC yang cocok dengan pencarian "<strong>${searchVal}</strong>".
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = filteredPCs.map(pc => {
+        const hasIssue = Object.values(pc.components).some(v => v !== 'Baik');
+        const borderClass = hasIssue ? 'border-red-300 ring-1 ring-red-100' : 'border-slate-200';
+        const headerBg = hasIssue ? 'bg-red-50/60' : 'bg-slate-50/80';
+
+        const compRowsHtml = COMPONENTS.map(comp => {
+          const currentVal = pc.components[comp.id] || 'Baik';
+          const buttonsHtml = CONDITIONS.map(cond => {
+            const isSelected = currentVal === cond.value;
+            const btnStyle = isSelected
+              ? cond.activeClass
+              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100';
+            const disabledAttr = isSessionLocked ? 'disabled' : '';
+            const cursorClass = isSessionLocked ? 'opacity-80 cursor-not-allowed' : 'cursor-pointer';
+
+            return `
+              <button type="button" ${disabledAttr}
+                onclick="setComponentCondition(${pc.index}, '${comp.id}', '${cond.value}')"
+                class="cond-btn px-2 py-1 rounded-lg border text-[11px] font-semibold ${btnStyle} ${cursorClass}">
+                ${cond.label}
+              </button>
+            `;
+          }).join('');
+
+          return `
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 py-2 border-b border-slate-100 last:border-b-0">
+              <span class="text-xs font-semibold text-slate-700 min-w-[145px]">${comp.label}</span>
+              <div class="flex flex-wrap gap-1">
+                ${buttonsHtml}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="bg-white rounded-2xl border ${borderClass} shadow-xs overflow-hidden transition">
+            <div class="${headerBg} px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="px-3 py-1 rounded-xl bg-slate-900 text-white font-bold text-xs tracking-wide">${pc.pcNumber}</span>
+                ${hasIssue 
+                  ? '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700"><i data-lucide="alert-circle" class="w-3 h-3"></i> Perlu Perhatian</span>' 
+                  : '<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700"><i data-lucide="check" class="w-3 h-3"></i> Lengkap & Baik</span>'}
+              </div>
+              ${!isSessionLocked ? `
+                <button type="button" onclick="setSinglePCGood(${pc.index})" class="text-[11px] font-semibold text-blue-700 hover:text-blue-900 hover:underline">
+                  Set Semua Baik
+                </button>
+              ` : ''}
+            </div>
+
+            <div class="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div class="lg:col-span-8 divide-y divide-slate-100">
+                ${compRowsHtml}
+              </div>
+              <div class="lg:col-span-4 flex flex-col justify-between bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/70">
+                <div>
+                  <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Catatan Kerusakan (${pc.pcNumber})</label>
+                  <textarea rows="4" ${isSessionLocked ? 'disabled' : ''}
+                    oninput="updatePCNote(${pc.index}, this.value)"
+                    placeholder="Tulis detail kerusakan atau keterangan pindah/hilang di sini..."
+                    class="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-800 bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none disabled:bg-slate-100">${pc.note || ''}</textarea>
+                </div>
+                <p class="text-[10px] text-slate-400 mt-2">7 komponen wajib diperiksa per unit.</p>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      lucide.createIcons({ nodes: [container] });
+    }
+
+    function filterInspectionPCs() {
+      renderInspectionPCList();
+    }
+
+    function setComponentCondition(pcIndex, compId, value) {
+      if (isSessionLocked) return;
+      const pc = currentSessionDraft.pcs.find(p => p.index === pcIndex);
+      if (pc) {
+        pc.components[compId] = value;
+        renderInspectionPCList();
+        updateLiveInspectionCounts();
+      }
+    }
+
+    function setSinglePCGood(pcIndex) {
+      if (isSessionLocked) return;
+      const pc = currentSessionDraft.pcs.find(p => p.index === pcIndex);
+      if (pc) {
+        COMPONENTS.forEach(c => pc.components[c.id] = 'Baik');
+        pc.note = '';
+        renderInspectionPCList();
+        updateLiveInspectionCounts();
+      }
+    }
+
+    function setAllLabComponentsGood() {
+      if (isSessionLocked) return;
+      currentSessionDraft.pcs.forEach(pc => {
+        COMPONENTS.forEach(c => pc.components[c.id] = 'Baik');
+      });
+      renderInspectionPCList();
+      updateLiveInspectionCounts();
+      showToast('Seluruh komponen pada laboratorium ini diatur ke kondisi Baik.', 'info');
+    }
+
+    function updatePCNote(pcIndex, text) {
+      const pc = currentSessionDraft.pcs.find(p => p.index === pcIndex);
+      if (pc) {
+        pc.note = text;
+      }
+    }
+
+    function updateLiveInspectionCounts() {
+      const counts = { 'Baik': 0, 'Rusak': 0, 'Tidak Ada / Hilang': 0, 'Perbaikan': 0, 'Dipindah': 0 };
+      currentSessionDraft.pcs.forEach(pc => {
+        Object.values(pc.components).forEach(val => {
+          if (counts[val] !== undefined) counts[val]++;
+        });
+      });
+      document.getElementById('live-count-baik').textContent = counts['Baik'];
+      document.getElementById('live-count-rusak').textContent = counts['Rusak'];
+      document.getElementById('live-count-hilang').textContent = counts['Tidak Ada / Hilang'];
+      document.getElementById('live-count-perbaikan').textContent = counts['Perbaikan'];
+      document.getElementById('live-count-dipindah').textContent = counts['Dipindah'];
+    }
+
+    function saveInspectionData(targetStatus = 'Sedang Diperiksa') {
+      const officer = document.getElementById('insp-officer-input').value.trim();
+      if (!officer) {
+        showToast('Harap isi Nama Petugas Pemeriksa terlebih dahulu.', 'error');
+        document.getElementById('insp-officer-input').focus();
+        return;
+      }
+
+      currentSessionDraft.officer = officer;
+      currentSessionDraft.generalNotes = document.getElementById('insp-general-notes').value.trim();
+      currentSessionDraft.status = targetStatus;
+      currentSessionDraft.updatedAt = new Date().toISOString();
+
+      appData.sessions[currentSessionDraft.sessionKey] = JSON.parse(JSON.stringify(currentSessionDraft));
+      saveDatabase();
+
+      isSessionLocked = targetStatus === 'Selesai';
+      updateInspectionLockUI();
+      renderInspectionPCList();
+
+      if (targetStatus === 'Selesai') {
+        showToast(`Pemeriksaan ${currentSessionDraft.labShortName} (${formatIndoDateFull(currentSessionDraft.date)}) telah SELESAI & dikunci.`, 'success');
+      } else {
+        showToast(`Progress pemeriksaan ${currentSessionDraft.labShortName} disimpan. Anda dapat melanjutkannya kapan saja.`, 'success');
+      }
+    }
+
+    function confirmFinishInspection() {
+      showConfirmModal({
+        title: 'Selesaikan Pemeriksaan?',
+        subtitle: `${currentSessionDraft.labName} • ${formatIndoDateFull(currentSessionDraft.date)}`,
+        message: 'Status pemeriksaan akan ditandai sebagai SELESAI dan data akan masuk ke rekap laporan resmi. Anda tetap bisa membukanya kembali lewat tombol Edit Pemeriksaan.',
+        confirmText: 'Ya, Selesaikan',
+        onConfirm: () => saveInspectionData('Selesai')
+      });
+    }
+
+    /**
+     * 5. DASHBOARD UTAMA & GRAFIK
+     */
+    function getLatestSessionForLab(labId) {
+      const sessions = Object.values(appData.sessions).filter(s => s.labId === labId);
+      if (sessions.length === 0) return null;
+      sessions.sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      });
+      return sessions[0];
+    }
+
+    function renderDashboard() {
+      const todayISO = getTodayISO();
+      const nextWork = getNextWorkdayInfo();
+
+      document.getElementById('dash-today-str').textContent = `${formatIndoDateFull(todayISO)} • Semester ${detectSemester(todayISO)}`;
+      document.getElementById('dash-next-schedule').textContent = `${nextWork.formatted} (${nextWork.recommendedLab})`;
+
+      const periodMode = document.getElementById('dash-period-filter').value;
+      let targetSessions = [];
+
+      if (periodMode === 'latest_per_lab') {
+        LABS.forEach(l => {
+          const latest = getLatestSessionForLab(l.id);
+          if (latest) targetSessions.push(latest);
+        });
+      } else if (periodMode === 'today') {
+        targetSessions = Object.values(appData.sessions).filter(s => s.date === todayISO);
+      } else {
+        targetSessions = Object.values(appData.sessions);
+      }
+
+      // Hitung statistik komponen
+      let totalCheckedPC = 0;
+      let totalCheckedComp = 0;
+      const condTotals = { 'Baik': 0, 'Rusak': 0, 'Tidak Ada / Hilang': 0, 'Perbaikan': 0, 'Dipindah': 0 };
+
+      targetSessions.forEach(sess => {
+        totalCheckedPC += sess.pcs.length;
+        sess.pcs.forEach(pc => {
+          Object.values(pc.components).forEach(val => {
+            totalCheckedComp++;
+            if (condTotals[val] !== undefined) condTotals[val]++;
+          });
+        });
+      });
+
+      const goodPct = totalCheckedComp > 0 ? Math.round((condTotals['Baik'] / totalCheckedComp) * 100) : 0;
+      const grandTotalPC = getTotalSystemPCs();
+      const grandTotalComp = grandTotalPC * 7;
+
+      document.getElementById('dash-total-pc-val').textContent = grandTotalPC.toLocaleString('id-ID');
+      document.getElementById('dash-total-comp-val').textContent = `${grandTotalComp.toLocaleString('id-ID')} Total Komponen`;
+      document.getElementById('dash-lab-total-pill').textContent = `Total: ${grandTotalPC} Unit PC`;
+
+      document.getElementById('stat-checked-comp').textContent = totalCheckedComp.toLocaleString('id-ID');
+      document.getElementById('stat-checked-pc').textContent = `${totalCheckedPC} Unit PC terdata`;
+      document.getElementById('stat-good-comp').textContent = condTotals['Baik'].toLocaleString('id-ID');
+      document.getElementById('stat-good-pct').textContent = `${goodPct}% kondisi prima`;
+      document.getElementById('stat-broken-comp').textContent = condTotals['Rusak'].toLocaleString('id-ID');
+      document.getElementById('stat-repair-comp').textContent = `+${condTotals['Perbaikan']} dlm perbaikan`;
+      document.getElementById('stat-missing-comp').textContent = condTotals['Tidak Ada / Hilang'].toLocaleString('id-ID');
+      document.getElementById('stat-moved-comp').textContent = `+${condTotals['Dipindah']} dipindah`;
+
+      // Render Kartu Status Masing-Masing Lab
+      const labCardsContainer = document.getElementById('dash-lab-cards');
+      labCardsContainer.innerHTML = LABS.map(lab => {
+        const latest = getLatestSessionForLab(lab.id);
+        const status = latest ? latest.status : 'Belum Diperiksa';
+        
+        let badgeStyle = 'bg-slate-100 text-slate-600';
+        let iconName = 'clock';
+        if (status === 'Selesai') {
+          badgeStyle = 'bg-emerald-100 text-emerald-800';
+          iconName = 'check-circle-2';
+        } else if (status === 'Sedang Diperiksa') {
+          badgeStyle = 'bg-amber-100 text-amber-800';
+          iconName = 'loader';
+        }
+
+        let baikCount = 0;
+        let issueCount = 0;
+        if (latest) {
+          latest.pcs.forEach(pc => {
+            Object.values(pc.components).forEach(v => {
+              if (v === 'Baik') baikCount++;
+              else issueCount++;
+            });
+          });
+        }
+
+        const totalComp = lab.count * 7;
+        const pct = latest ? Math.round((baikCount / totalComp) * 100) : 0;
+
+        return `
+          <div class="rounded-2xl border border-slate-200 p-4 flex flex-col justify-between bg-slate-50/50 hover:bg-white hover:shadow-md transition">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="font-extrabold text-slate-900 text-sm">${lab.shortName}</span>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeStyle}">
+                  <i data-lucide="${iconName}" class="w-3 h-3"></i>
+                  ${status}
+                </span>
+              </div>
+              <p class="text-xs text-slate-500 mb-3">${lab.count} Unit PC (${totalComp} Komponen)</p>
+              
+              ${latest ? `
+                <div class="space-y-1.5 mb-3">
+                  <div class="flex justify-between text-[11px]">
+                    <span class="text-slate-500">Kesehatan Perangkat</span>
+                    <span class="font-bold text-slate-800">${pct}% Baik</span>
+                  </div>
+                  <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                    <div class="h-full bg-emerald-500 rounded-full" style="width: ${pct}%"></div>
+                  </div>
+                  <p class="text-[11px] text-slate-500 pt-1">
+                    Terakhir: <strong class="text-slate-700">${formatIndoDateFull(latest.date)}</strong><br>
+                    Petugas: ${latest.officer} • Kendala: <strong class="${issueCount > 0 ? 'text-red-600' : 'text-emerald-600'}">${issueCount}</strong>
+                  </p>
+                </div>
+              ` : `
+                <div class="py-4 px-3 rounded-xl bg-white border border-dashed border-slate-200 text-center text-[11px] text-slate-400 mb-3">
+                  Belum ada riwayat pemeriksaan tersimpan.
+                </div>
+              `}
+            </div>
+
+            <button onclick="openLabInspection('${lab.id}', '${latest && latest.status === 'Sedang Diperiksa' ? latest.date : todayISO}')"
+              class="w-full py-2 px-3 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 ${status === 'Sedang Diperiksa' ? 'bg-amber-500 hover:bg-amber-600 text-white' : 'bg-blue-700 hover:bg-blue-800 text-white'}">
+              <i data-lucide="arrow-right-circle" class="w-3.5 h-3.5"></i>
+              <span>${status === 'Sedang Diperiksa' ? 'Lanjutkan Periksa' : 'Periksa Lab Ini'}</span>
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      // Render Charts
+      renderDashboardCharts(condTotals);
+
+      // Render Frequent Issues Widget
+      renderFrequentIssues();
+
+      lucide.createIcons();
+    }
+
+    function renderDashboardCharts(condTotals) {
+      if (typeof Chart === 'undefined') return;
+
+      // 1. Bar Chart Kondisi per Lab
+      const barCtx = document.getElementById('labConditionChart');
+      if (barCtx) {
+        const labels = LABS.map(l => l.shortName);
+        const dataBaik = [];
+        const dataRusak = [];
+        const dataPerbaikan = [];
+        const dataHilang = [];
+
+        LABS.forEach(lab => {
+          const latest = getLatestSessionForLab(lab.id);
+          let b = 0, r = 0, p = 0, h = 0;
+          if (latest) {
+            latest.pcs.forEach(pc => {
+              Object.values(pc.components).forEach(v => {
+                if (v === 'Baik') b++;
+                else if (v === 'Rusak') r++;
+                else if (v === 'Perbaikan') p++;
+                else if (v === 'Tidak Ada / Hilang' || v === 'Dipindah') h++;
+              });
+            });
+          }
+          dataBaik.push(b);
+          dataRusak.push(r);
+          dataPerbaikan.push(p);
+          dataHilang.push(h);
+        });
+
+        if (barChartInstance) barChartInstance.destroy();
+        barChartInstance = new Chart(barCtx, {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [
+              { label: 'Baik', data: dataBaik, backgroundColor: '#10b981', borderRadius: 6 },
+              { label: 'Rusak', data: dataRusak, backgroundColor: '#ef4444', borderRadius: 6 },
+              { label: 'Perbaikan', data: dataPerbaikan, backgroundColor: '#f59e0b', borderRadius: 6 },
+              { label: 'Hilang / Dipindah', data: dataHilang, backgroundColor: '#334155', borderRadius: 6 }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } }
+            },
+            scales: {
+              x: { grid: { display: false } },
+              y: { beginAtZero: true, ticks: { precision: 0 } }
+            }
+          }
+        });
+      }
+
+      // 2. Doughnut Chart Proporsi Keseluruhan
+      const pieCtx = document.getElementById('overallPieChart');
+      if (pieCtx) {
+        const values = [
+          condTotals['Baik'],
+          condTotals['Rusak'],
+          condTotals['Perbaikan'],
+          condTotals['Tidak Ada / Hilang'],
+          condTotals['Dipindah']
+        ];
+        const hasAnyData = values.some(v => v > 0);
+
+        if (pieChartInstance) pieChartInstance.destroy();
+        pieChartInstance = new Chart(pieCtx, {
+          type: 'doughnut',
+          data: {
+            labels: hasAnyData
+              ? ['Baik', 'Rusak', 'Perbaikan', 'Hilang', 'Dipindah']
+              : ['Belum Ada Data'],
+            datasets: [{
+              data: hasAnyData ? values : [1],
+              backgroundColor: hasAnyData
+                ? ['#10b981', '#ef4444', '#f59e0b', '#1e293b', '#2563eb']
+                : ['#e2e8f0'],
+              borderWidth: 2,
+              borderColor: '#ffffff'
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '62%',
+            plugins: {
+              legend: { position: 'bottom', labels: { boxWidth: 11, font: { size: 11 } } }
+            }
+          }
+        });
+      }
+    }
+
+    function openLabInspection(labId, dateStr) {
+      document.getElementById('insp-lab-select').value = labId;
+      document.getElementById('insp-date-input').value = dateStr;
+      navigateTo('inspection');
+    }
+
+    /**
+     * 5B. INVENTARIS & PENAMBAHAN PERANGKAT DI TIAP LAB
+     */
+    function renderInventoryView() {
+      const todayISO = getTodayISO();
+      const dateInput = document.getElementById('inv-add-date');
+      if (dateInput && !dateInput.value) dateInput.value = todayISO;
+      const officerInput = document.getElementById('inv-add-officer');
+      if (officerInput && !officerInput.value) officerInput.value = getActiveOfficer();
+
+      const grandTotalPC = getTotalSystemPCs();
+      document.getElementById('inv-grand-total-pc').textContent = grandTotalPC;
+      document.getElementById('inv-grand-total-comp').textContent = grandTotalPC * 7;
+
+      // Render 5 Kartu Kapasitas Lab
+      const summaryContainer = document.getElementById('inv-lab-summary-cards');
+      summaryContainer.innerHTML = LABS.map(lab => {
+        const addedCount = lab.count - lab.baseCount;
+        const labExtraLogs = appData.inventoryLogs.filter(l => l.labId === lab.id && l.deviceType && l.deviceType !== 'PC');
+        const extraDeviceQty = labExtraLogs.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+
+        return `
+          <div class="rounded-2xl border border-slate-200 p-4 bg-slate-50/70 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <span class="font-extrabold text-slate-900 text-sm">${lab.shortName}</span>
+                ${addedCount > 0 
+                  ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">+${addedCount} PC Baru</span>`
+                  : `<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-200/80 text-slate-600">Standar Awal</span>`}
+              </div>
+              <p class="text-2xl font-extrabold text-blue-900 mt-1">${lab.count} <span class="text-xs font-normal text-slate-500">Unit PC</span></p>
+              <p class="text-[11px] text-slate-500 mt-1">Awal: ${lab.baseCount} PC • Perangkat tambahan: <strong class="text-emerald-700">${extraDeviceQty} unit</strong></p>
+            </div>
+            <div class="pt-3 mt-3 border-t border-slate-200/80 flex items-center justify-between text-[11px]">
+              <span class="text-slate-500 font-mono">PC 01 – PC ${String(lab.count).padStart(2, '0')}</span>
+              <button type="button" onclick="quickSelectInventoryLab('${lab.id}')" class="text-blue-700 hover:underline font-semibold">+ Tambah</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      updateInventoryPreviewCode();
+
+      // Hitung total perangkat tambahan non-PC
+      const spareTotal = appData.inventoryLogs
+        .filter(item => (item.deviceType || item.category) !== 'PC' && item.category !== 'Unit PC Baru')
+        .reduce((acc, item) => acc + (Number(item.qty) || 0), 0);
+      document.getElementById('inv-total-spare-count').textContent = `${spareTotal} Unit`;
+
+      // Render Riwayat Penambahan Inventaris
+      const filterLab = document.getElementById('inv-history-filter').value;
+      const filterDevice = document.getElementById('inv-device-filter').value;
+      let logs = [...appData.inventoryLogs];
+      if (filterLab !== 'all') {
+        logs = logs.filter(l => l.labId === filterLab);
+      }
+      if (filterDevice !== 'all') {
+        logs = logs.filter(l => (l.deviceType || (l.category === 'Unit PC Baru' ? 'PC' : '')) === filterDevice);
+      }
+      logs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      const tbody = document.getElementById('inv-history-tbody');
+      if (logs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-slate-400">Belum ada riwayat penambahan perangkat inventaris yang sesuai filter.</td></tr>`;
+      } else {
+        tbody.innerHTML = logs.map(log => {
+          const devName = log.deviceType || (log.category === 'Unit PC Baru' ? 'PC' : 'Perangkat Cadangan');
+          const isNewPC = devName === 'PC';
+          const badge = isNewPC
+            ? '<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">PC (Unit Komputer)</span>'
+            : `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">${devName}</span>`;
+
+          return `
+            <tr class="hover:bg-slate-50">
+              <td class="py-3 px-4 text-slate-700 font-medium">${formatIndoDateFull(log.date)}</td>
+              <td class="py-3 px-4 font-bold text-slate-900">${log.labShortName}</td>
+              <td class="py-3 px-4">${badge}</td>
+              <td class="py-3 px-4 font-mono font-bold text-blue-900">${log.detailRange}</td>
+              <td class="py-3 px-4 text-slate-600">${log.specs || '-'}</td>
+              <td class="py-3 px-4 text-slate-600">${log.officer}</td>
+              <td class="py-3 px-4 text-right">
+                <button type="button" onclick="confirmDeleteInventoryLog('${log.id}')" class="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold transition" title="Hapus catatan">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5 inline"></i>
+                </button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      lucide.createIcons();
+    }
+
+    function quickSelectInventoryLab(labId) {
+      document.getElementById('inv-target-lab').value = labId;
+      updateInventoryPreviewCode();
+      document.getElementById('inv-device-type').focus();
+    }
+
+    function updateInventoryPreviewCode() {
+      const labId = document.getElementById('inv-target-lab').value;
+      const deviceType = document.getElementById('inv-device-type').value;
+      const qty = Math.max(1, parseInt(document.getElementById('inv-add-qty').value, 10) || 1);
+      const lab = LABS.find(l => l.id === labId) || LABS[0];
+      const bannerEl = document.getElementById('inv-preview-banner');
+      const labelEl = document.getElementById('inv-preview-label');
+      const rangeEl = document.getElementById('inv-preview-pc-range');
+
+      if (deviceType === 'PC') {
+        const startNum = lab.count + 1;
+        const endNum = lab.count + qty;
+        const startStr = `PC ${String(startNum).padStart(2, '0')}`;
+        const endStr = `PC ${String(endNum).padStart(2, '0')}`;
+
+        bannerEl.className = 'p-3 rounded-xl bg-blue-50/80 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs';
+        labelEl.className = 'text-blue-900 font-medium';
+        labelEl.textContent = `Penambahan unit PC baru di ${lab.shortName} otomatis menambah daftar unit pada lembar pemeriksaan:`;
+        rangeEl.className = 'font-mono font-bold text-blue-800 bg-white px-2.5 py-1 rounded-lg border border-blue-200 self-start sm:self-auto';
+        rangeEl.textContent = qty === 1
+          ? `${startStr} (+1 Unit PC)`
+          : `${startStr} s/d ${endStr} (+${qty} Unit PC)`;
+      } else {
+        bannerEl.className = 'p-3 rounded-xl bg-emerald-50/80 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs';
+        labelEl.className = 'text-emerald-900 font-medium';
+        labelEl.textContent = `Penambahan stok perangkat inventaris pada ${lab.shortName}:`;
+        rangeEl.className = 'font-mono font-bold text-emerald-800 bg-white px-2.5 py-1 rounded-lg border border-emerald-200 self-start sm:self-auto';
+        rangeEl.textContent = `+${qty} Unit ${deviceType}`;
+      }
+    }
+
+    function handleAddInventoryDevice(e) {
+      e.preventDefault();
+      const labId = document.getElementById('inv-target-lab').value;
+      const deviceType = document.getElementById('inv-device-type').value;
+      const qty = parseInt(document.getElementById('inv-add-qty').value, 10);
+      const dateStr = document.getElementById('inv-add-date').value || getTodayISO();
+      const officer = document.getElementById('inv-add-officer').value.trim() || getActiveOfficer();
+      const specs = document.getElementById('inv-add-specs').value.trim();
+
+      if (!qty || qty < 1) {
+        showToast('Jumlah unit minimal 1.', 'error');
+        return;
+      }
+
+      const lab = LABS.find(l => l.id === labId);
+
+      if (deviceType === 'PC') {
+        const startNum = lab.count + 1;
+        const endNum = lab.count + qty;
+        const rangeLabel = qty === 1
+          ? `PC ${String(startNum).padStart(2, '0')} (+1 Unit)`
+          : `PC ${String(startNum).padStart(2, '0')} – PC ${String(endNum).padStart(2, '0')} (+${qty} Unit)`;
+
+        lab.count = endNum;
+        appData.labCounts[lab.id] = endNum;
+
+        appData.inventoryLogs.push({
+          id: 'inv_' + Date.now(),
+          category: 'Unit PC Baru',
+          deviceType: 'PC',
+          labId: lab.id,
+          labShortName: lab.shortName,
+          qty: qty,
+          startIndex: startNum,
+          endIndex: endNum,
+          detailRange: rangeLabel,
+          date: dateStr,
+          specs: specs || 'Unit PC lengkap (7 komponen standar)',
+          officer: officer,
+          createdAt: new Date().toISOString()
+        });
+
+        saveDatabase();
+        refreshLabDropdownOptions();
+        document.getElementById('inv-add-qty').value = 1;
+        document.getElementById('inv-add-specs').value = '';
+        renderInventoryView();
+        showToast(`Berhasil menambahkan ${qty} unit PC baru ke ${lab.shortName} (Total sekarang: ${lab.count} PC).`, 'success');
+      } else {
+        appData.inventoryLogs.push({
+          id: 'dev_' + Date.now(),
+          category: 'Perangkat Tambahan',
+          deviceType: deviceType,
+          labId: lab.id,
+          labShortName: lab.shortName,
+          qty: qty,
+          detailRange: `+${qty} Unit ${deviceType}`,
+          date: dateStr,
+          specs: specs || `Penambahan inventaris ${deviceType}`,
+          officer: officer,
+          createdAt: new Date().toISOString()
+        });
+
+        saveDatabase();
+        document.getElementById('inv-add-qty').value = 1;
+        document.getElementById('inv-add-specs').value = '';
+        renderInventoryView();
+        showToast(`Berhasil menambahkan ${qty} unit ${deviceType} ke inventaris ${lab.shortName}.`, 'success');
+      }
+    }
+
+    function confirmDeleteInventoryLog(logId) {
+      const idx = appData.inventoryLogs.findIndex(l => l.id === logId);
+      if (idx === -1) return;
+      const log = appData.inventoryLogs[idx];
+
+      const isPCLog = (log.deviceType || (log.category === 'Unit PC Baru' ? 'PC' : '')) === 'PC';
+      const isLatestPCBatch = isPCLog && appData.labCounts[log.labId] === log.endIndex;
+      const extraMsg = isLatestPCBatch
+        ? ` Karena ini adalah penambahan unit PC terakhir di ${log.labShortName}, kapasitas unit PC akan dikembalikan ke ${log.startIndex - 1} unit.`
+        : '';
+
+      showConfirmModal({
+        title: 'Hapus Catatan Inventaris?',
+        subtitle: `${log.labShortName} • ${log.detailRange}`,
+        message: `Catatan penambahan inventaris ini akan dihapus.${extraMsg}`,
+        confirmText: 'Ya, Hapus',
+        isDanger: true,
+        onConfirm: () => {
+          if (isLatestPCBatch) {
+            const lab = LABS.find(l => l.id === log.labId);
+            const revertedCount = Math.max(lab.baseCount, log.startIndex - 1);
+            lab.count = revertedCount;
+            appData.labCounts[lab.id] = revertedCount;
+            refreshLabDropdownOptions();
+          }
+          appData.inventoryLogs.splice(idx, 1);
+          saveDatabase();
+          renderInventoryView();
+          showToast('Catatan inventaris berhasil dihapus.', 'info');
+        }
+      });
+    }
+
+    function renderFrequentIssues() {
+      const container = document.getElementById('frequent-issues-list');
+      const allSessions = Object.values(appData.sessions);
+
+      if (allSessions.length === 0) {
+        container.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Belum ada data pemeriksaan untuk dianalisis.</p>`;
+        return;
+      }
+
+      const compIssueCounts = {};
+      COMPONENTS.forEach(c => compIssueCounts[c.id] = { label: c.label, count: 0 });
+
+      allSessions.forEach(sess => {
+        sess.pcs.forEach(pc => {
+          COMPONENTS.forEach(c => {
+            const val = pc.components[c.id];
+            if (val && val !== 'Baik') {
+              compIssueCounts[c.id].count++;
+            }
+          });
+        });
+      });
+
+      const sorted = Object.values(compIssueCounts).sort((a, b) => b.count - a.count);
+      const maxCount = Math.max(...sorted.map(s => s.count), 1);
+
+      if (sorted[0].count === 0) {
+        container.innerHTML = `<p class="text-xs text-emerald-700 bg-emerald-50 p-3 rounded-xl text-center font-medium">Luar biasa! Seluruh komponen tercatat dalam kondisi Baik tanpa kendala.</p>`;
+        return;
+      }
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          ${sorted.map(item => {
+            const pct = Math.round((item.count / maxCount) * 100);
+            return `
+              <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60">
+                <div class="flex items-center justify-between text-xs font-semibold mb-1.5">
+                  <span class="text-slate-800">${item.label}</span>
+                  <span class="px-2 py-0.5 rounded-md ${item.count > 0 ? 'bg-red-100 text-red-700' : 'bg-slate-200 text-slate-600'}">${item.count}x</span>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                  <div class="h-full bg-red-500 rounded-full" style="width: ${pct}%"></div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    /**
+     * 6. JADWAL PEMERIKSAAN OTOMATIS (SENIN - JUMAT)
+     */
+    function renderScheduleView() {
+      const todayISO = getTodayISO();
+      document.getElementById('sched-today-detail').textContent = formatIndoDateFull(todayISO);
+      document.getElementById('sched-year-detail').textContent = `Bulan ${BULAN_ID[new Date().getMonth()]} Tahun ${new Date().getFullYear()}`;
+
+      const monthVal = document.getElementById('sched-month-picker').value || todayISO.slice(0, 7);
+      const [year, month] = monthVal.split('-').map(Number);
+
+      const daysInMonth = new Date(year, month, 0).getDate();
+      const tbody = document.getElementById('schedule-table-body');
+      const rows = [];
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dt = new Date(year, month - 1, d);
+        const dayIdx = dt.getDay();
+        // Hanya Senin (1) sampai Jumat (5)
+        if (dayIdx === 0 || dayIdx === 6) continue;
+
+        const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+        const recLab = LABS.find(l => l.defaultDay === dayIdx) || LABS[0];
+        const sessionsOnDate = Object.values(appData.sessions).filter(s => s.date === iso);
+        const doneCount = sessionsOnDate.filter(s => s.status === 'Selesai').length;
+        const inProgCount = sessionsOnDate.filter(s => s.status === 'Sedang Diperiksa').length;
+        const isToday = iso === todayISO;
+
+        let statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500">Belum Ada Pemeriksaan</span>`;
+        if (doneCount > 0 || inProgCount > 0) {
+          statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">${doneCount} Lab Selesai</span>` +
+            (inProgCount > 0 ? ` <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">${inProgCount} Proses</span>` : '');
+        }
+
+        rows.push(`
+          <tr class="${isToday ? 'bg-blue-50/70' : 'hover:bg-slate-50'}">
+            <td class="py-3 px-4 font-bold text-slate-800">
+              ${HARI_ID[dayIdx]}
+              ${isToday ? '<span class="ml-1.5 px-2 py-0.5 rounded-md bg-blue-700 text-white text-[10px]">Hari Ini</span>' : ''}
+            </td>
+            <td class="py-3 px-4 text-slate-700">${formatIndoDateFull(iso)}</td>
+            <td class="py-3 px-4 font-semibold text-blue-800">${recLab.name} (${recLab.count} PC)</td>
+            <td class="py-3 px-4">${statusBadge}</td>
+            <td class="py-3 px-4 text-right">
+              <button onclick="openLabInspection('${recLab.id}', '${iso}')" class="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition">
+                Buka Jadwal
+              </button>
+            </td>
+          </tr>
+        `);
+      }
+
+      tbody.innerHTML = rows.length > 0 
+        ? rows.join('') 
+        : `<tr><td colspan="5" class="py-8 text-center text-slate-400">Tidak ada jadwal hari kerja pada bulan tersebut.</td></tr>`;
+    }
+
+    /**
+     * 7. LAPORAN PEMERIKSAAN & FILTER
+     */
+    function switchReportTab(tabName) {
+      activeReportTab = tabName;
+      document.querySelectorAll('.rep-tab-btn').forEach(btn => {
+        btn.className = 'rep-tab-btn px-4 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition';
+      });
+      document.getElementById(`rtab-${tabName}`).className = 'rep-tab-btn px-4 py-2 rounded-xl text-xs font-semibold bg-blue-700 text-white transition';
+
+      document.querySelectorAll('.rep-panel').forEach(p => p.classList.add('hidden'));
+      document.getElementById(`rep-panel-${tabName}`).classList.remove('hidden');
+    }
+
+    function resetReportFilters() {
+      document.getElementById('rep-filter-lab').value = 'all';
+      document.getElementById('rep-filter-date').value = '';
+      document.getElementById('rep-filter-month').value = '';
+      document.getElementById('rep-filter-search').value = '';
+      renderReportsView();
+    }
+
+    function renderReportsView() {
+      const fLab = document.getElementById('rep-filter-lab').value;
+      const fDate = document.getElementById('rep-filter-date').value;
+      const fMonth = document.getElementById('rep-filter-month').value;
+      const fSearch = document.getElementById('rep-filter-search').value.trim().toLowerCase();
+
+      let sessions = Object.values(appData.sessions);
+
+      if (fLab !== 'all') sessions = sessions.filter(s => s.labId === fLab);
+      if (fDate) sessions = sessions.filter(s => s.date === fDate);
+      if (fMonth) sessions = sessions.filter(s => s.date.startsWith(fMonth));
+      if (fSearch) {
+        sessions = sessions.filter(s => {
+          const matchMeta = s.labName.toLowerCase().includes(fSearch) ||
+            (s.officer && s.officer.toLowerCase().includes(fSearch)) ||
+            (s.generalNotes && s.generalNotes.toLowerCase().includes(fSearch));
+          const matchPC = s.pcs.some(pc => 
+            pc.pcNumber.toLowerCase().includes(fSearch) || 
+            (pc.note && pc.note.toLowerCase().includes(fSearch))
+          );
+          return matchMeta || matchPC;
+        });
+      }
+
+      // Sort terbaru dulu
+      sessions.sort((a, b) => b.date.localeCompare(a.date));
+
+      // Hitung persentase & kumpulkan daftar rusak / hilang
+      let cBaik = 0, cRusak = 0, cHilang = 0, cPerbaikan = 0, cDipindah = 0;
+      const damagedList = [];
+      const missingList = [];
+
+      sessions.forEach(sess => {
+        sess.pcs.forEach(pc => {
+          const brokenComps = [];
+          const missingComps = [];
+
+          COMPONENTS.forEach(c => {
+            const val = pc.components[c.id];
+            if (val === 'Baik') cBaik++;
+            else if (val === 'Rusak') { cRusak++; brokenComps.push(`${c.label} (Rusak)`); }
+            else if (val === 'Perbaikan') { cPerbaikan++; brokenComps.push(`${c.label} (Perbaikan)`); }
+            else if (val === 'Tidak Ada / Hilang') { cHilang++; missingComps.push(`${c.label} (Hilang)`); }
+            else if (val === 'Dipindah') { cDipindah++; missingComps.push(`${c.label} (Dipindah)`); }
+          });
+
+          if (brokenComps.length > 0) {
+            damagedList.push({
+              date: sess.date,
+              labShort: sess.labShortName,
+              pcNumber: pc.pcNumber,
+              items: brokenComps.join(', '),
+              note: pc.note || '-',
+              officer: sess.officer
+            });
+          }
+          if (missingComps.length > 0) {
+            missingList.push({
+              date: sess.date,
+              labShort: sess.labShortName,
+              pcNumber: pc.pcNumber,
+              items: missingComps.join(', '),
+              note: pc.note || '-',
+              officer: sess.officer
+            });
+          }
+        });
+      });
+
+      const totalComp = cBaik + cRusak + cHilang + cPerbaikan + cDipindah;
+      const pctBaik = totalComp ? ((cBaik / totalComp) * 100).toFixed(1) : 0;
+      const pctRusak = totalComp ? (((cRusak + cPerbaikan) / totalComp) * 100).toFixed(1) : 0;
+      const pctHilang = totalComp ? (((cHilang + cDipindah) / totalComp) * 100).toFixed(1) : 0;
+
+      document.getElementById('rep-percentage-bar').innerHTML = `
+        <div class="w-full h-4 rounded-full bg-slate-100 overflow-hidden flex">
+          <div class="bg-emerald-500 h-full transition-all" style="width: ${pctBaik}%" title="Baik ${pctBaik}%"></div>
+          <div class="bg-red-500 h-full transition-all" style="width: ${pctRusak}%" title="Rusak/Perbaikan ${pctRusak}%"></div>
+          <div class="bg-slate-800 h-full transition-all" style="width: ${pctHilang}%" title="Hilang/Dipindah ${pctHilang}%"></div>
+        </div>
+        <div class="flex flex-wrap gap-4 text-xs font-semibold">
+          <span class="text-emerald-700">● Baik: ${cBaik} (${pctBaik}%)</span>
+          <span class="text-red-700">● Rusak & Perbaikan: ${cRusak + cPerbaikan} (${pctRusak}%)</span>
+          <span class="text-slate-800">● Hilang & Dipindah: ${cHilang + cDipindah} (${pctHilang}%)</span>
+          <span class="text-slate-500 ml-auto">Total Komponen Terfilter: ${totalComp}</span>
+        </div>
+      `;
+
+      document.getElementById('count-tab-history').textContent = sessions.length;
+      document.getElementById('count-tab-damaged').textContent = damagedList.length;
+      document.getElementById('count-tab-missing').textContent = missingList.length;
+
+      // Render History Table
+      const histTbody = document.getElementById('rep-history-tbody');
+      if (sessions.length === 0) {
+        histTbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-slate-400">Tidak ada riwayat pemeriksaan yang sesuai filter.</td></tr>`;
+      } else {
+        histTbody.innerHTML = sessions.map(s => {
+          let b = 0, issue = 0;
+          s.pcs.forEach(pc => Object.values(pc.components).forEach(v => v === 'Baik' ? b++ : issue++));
+          const statusBadge = s.status === 'Selesai'
+            ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">Selesai</span>'
+            : '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">Sedang Diperiksa</span>';
+
+          return `
+            <tr class="hover:bg-slate-50">
+              <td class="py-3.5 px-4 font-medium text-slate-800">${formatIndoDateFull(s.date)}</td>
+              <td class="py-3.5 px-4 font-bold text-blue-900">${s.labName}</td>
+              <td class="py-3.5 px-4">Semester ${s.semester}</td>
+              <td class="py-3.5 px-4">${s.officer}</td>
+              <td class="py-3.5 px-4">
+                <span class="text-emerald-700 font-semibold">${b} Baik</span> • 
+                <span class="${issue > 0 ? 'text-red-600 font-bold' : 'text-slate-400'}">${issue} Kendala</span>
+              </td>
+              <td class="py-3.5 px-4">${statusBadge}</td>
+              <td class="py-3.5 px-4 text-right space-x-1">
+                <button onclick="openSessionFromReport('${s.sessionKey}')" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold transition">Buka</button>
+                <button onclick="printSpecificSession('${s.sessionKey}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition">Cetak</button>
+                <button onclick="confirmDeleteSession('${s.sessionKey}')" class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold transition" title="Hapus">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5 inline"></i>
+                </button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      // Render Damaged Table
+      const dmgTbody = document.getElementById('rep-damaged-tbody');
+      dmgTbody.innerHTML = damagedList.length === 0
+        ? `<tr><td colspan="5" class="py-8 text-center text-slate-400">Tidak ada perangkat rusak atau dalam perbaikan pada filter ini.</td></tr>`
+        : damagedList.map(d => `
+          <tr class="hover:bg-red-50/30">
+            <td class="py-3 px-4 text-slate-600">${formatIndoDateFull(d.date)}</td>
+            <td class="py-3 px-4 font-bold text-slate-900">${d.labShort} — ${d.pcNumber}</td>
+            <td class="py-3 px-4 text-red-700 font-semibold">${d.items}</td>
+            <td class="py-3 px-4 text-slate-700">${d.note}</td>
+            <td class="py-3 px-4 text-slate-600">${d.officer}</td>
+          </tr>
+        `).join('');
+
+      // Render Missing Table
+      const missTbody = document.getElementById('rep-missing-tbody');
+      missTbody.innerHTML = missingList.length === 0
+        ? `<tr><td colspan="5" class="py-8 text-center text-slate-400">Tidak ada komponen hilang atau dipindah pada filter ini.</td></tr>`
+        : missingList.map(m => `
+          <tr class="hover:bg-slate-50">
+            <td class="py-3 px-4 text-slate-600">${formatIndoDateFull(m.date)}</td>
+            <td class="py-3 px-4 font-bold text-slate-900">${m.labShort} — ${m.pcNumber}</td>
+            <td class="py-3 px-4 text-slate-900 font-semibold">${m.items}</td>
+            <td class="py-3 px-4 text-slate-700">${m.note}</td>
+            <td class="py-3 px-4 text-slate-600">${m.officer}</td>
+          </tr>
+        `).join('');
+
+      lucide.createIcons();
+    }
+
+    function openSessionFromReport(sessionKey) {
+      const sess = appData.sessions[sessionKey];
+      if (!sess) return;
+      document.getElementById('insp-lab-select').value = sess.labId;
+      document.getElementById('insp-date-input').value = sess.date;
+      navigateTo('inspection');
+    }
+
+    function confirmDeleteSession(sessionKey) {
+      const sess = appData.sessions[sessionKey];
+      if (!sess) return;
+      showConfirmModal({
+        title: 'Hapus Riwayat Pemeriksaan?',
+        subtitle: `${sess.labName} • ${formatIndoDateFull(sess.date)}`,
+        message: 'Data pemeriksaan pada tanggal tersebut akan dihapus permanen. Lanjutkan?',
+        confirmText: 'Hapus Permanen',
+        isDanger: true,
+        onConfirm: () => {
+          delete appData.sessions[sessionKey];
+          saveDatabase();
+          renderReportsView();
+          showToast('Riwayat pemeriksaan berhasil dihapus.', 'info');
+        }
+      });
+    }
+
+    /**
+     * 8. CETAK LAPORAN A4 / PDF & EKSPOR EXCEL (.XLSX)
+     */
+    function findSessionByLabAndDate(labId, dateStr) {
+      const sem = detectSemester(dateStr);
+      const exactKey = buildSessionKey(dateStr, sem, labId);
+      if (appData.sessions[exactKey]) return appData.sessions[exactKey];
+      // Cari tanggal yang sama jika semester berbeda
+      const sameDate = Object.values(appData.sessions).find(s => s.labId === labId && s.date === dateStr);
+      return sameDate || null;
+    }
+
+    function buildPrintableLabHTML(sessionObj, isBlankChecklist = false) {
+      const condShortMap = {
+        'Baik': 'Baik',
+        'Rusak': 'Rusak',
+        'Tidak Ada / Hilang': 'Hilang',
+        'Perbaikan': 'Perbaikan',
+        'Dipindah': 'Dipindah'
+      };
+
+      const rowsHtml = sessionObj.pcs.map((pc, idx) => {
+        const compCells = COMPONENTS.map(c => {
+          if (isBlankChecklist) {
+            return `<td style="text-align:center;">[ &nbsp; ]</td>`;
+          }
+          const val = pc.components[c.id] || 'Baik';
+          const shortVal = condShortMap[val] || val;
+          const style = val !== 'Baik' ? 'font-weight:bold; color:#b91c1c;' : '';
+          return `<td style="text-align:center; ${style}">${shortVal}</td>`;
+        }).join('');
+
+        return `
+          <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td style="font-weight:bold;">${pc.pcNumber}</td>
+            ${compCells}
+            <td>${isBlankChecklist ? '' : (pc.note || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+
+      return `
+        <div style="margin-bottom: 16px;">
+          <div style="border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px; display:flex; justify-content:space-between; align-items:flex-end;">
+            <div>
+              <h1 style="font-size:14pt; font-weight:800; margin:0; letter-spacing:0.3px;">SISTEM PEMERIKSAAN LABORATORIUM KOMPUTER</h1>
+              <p style="font-size:9.5pt; margin:2px 0 0 0; color:#334155;">${isBlankChecklist ? 'FORMULIR CHECKLIST PEMERIKSAAN MANUAL PERANGKAT KERAS' : 'LAPORAN HASIL PEMERIKSAAN KELENGKAPAN & KONDISI PERANGKAT'}</p>
+            </div>
+            <div style="text-align:right; font-size:8.5pt;">
+              <strong>Semester ${sessionObj.semester}</strong><br>
+              Status: ${isBlankChecklist ? 'Checklist Kosong' : sessionObj.status}
+            </div>
+          </div>
+
+          <table style="width:100%; font-size:9pt; margin-bottom:8px; border:none;">
+            <tr>
+              <td style="width:18%; font-weight:bold;">Laboratorium</td>
+              <td style="width:32%;">: ${sessionObj.labName} (${sessionObj.pcCount} Unit PC)</td>
+              <td style="width:18%; font-weight:bold;">Hari / Tanggal</td>
+              <td style="width:32%;">: ${formatIndoDateFull(sessionObj.date)}</td>
+            </tr>
+            <tr>
+              <td style="font-weight:bold;">Petugas Pemeriksa</td>
+              <td>: ${isBlankChecklist ? '........................................' : sessionObj.officer}</td>
+              <td style="font-weight:bold;">Total Komponen</td>
+              <td>: ${sessionObj.pcCount * 7} Komponen Wajib</td>
+            </tr>
+          </table>
+
+          <table class="print-table">
+            <thead>
+              <tr>
+                <th style="width:28px; text-align:center;">No</th>
+                <th style="width:58px;">No. PC</th>
+                ${COMPONENTS.map(c => `<th style="text-align:center;">${c.short}</th>`).join('')}
+                <th>Catatan Kerusakan / Keterangan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+
+          <div style="border:1px solid #1e293b; padding:6px 8px; font-size:8.5pt; margin-bottom:14px;">
+            <strong>Catatan Umum Laboratorium:</strong> ${isBlankChecklist ? '<br><br>' : (sessionObj.generalNotes || 'Tidak ada catatan tambahan.')}
+          </div>
+
+          <div style="display:flex; justify-content:space-between; margin-top:16px; font-size:9pt; page-break-inside:avoid;">
+            <div style="width:40%; text-align:center;">
+              <p style="margin:0;">Mengetahui,<br>Kepala Laboratorium Komputer</p>
+              <div style="height:48px;"></div>
+              <p style="margin:0; font-weight:bold;">( ........................................ )</p>
+            </div>
+            <div style="width:40%; text-align:center;">
+              <p style="margin:0;">${formatIndoDateFull(sessionObj.date)}<br>Petugas Pemeriksa,</p>
+              <div style="height:48px;"></div>
+              <p style="margin:0; font-weight:bold;">( ${isBlankChecklist ? '........................................' : sessionObj.officer} )</p>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function printSpecificSession(sessionKey) {
+      const sess = appData.sessions[sessionKey];
+      if (!sess) return;
+      const printArea = document.getElementById('print-area');
+      printArea.innerHTML = buildPrintableLabHTML(sess, false);
+      window.print();
+    }
+
+    function triggerPrintSingleLab(isBlankChecklist) {
+      const labId = document.getElementById('print-lab-select').value;
+      const dateStr = document.getElementById('print-date-input').value || getTodayISO();
+      const sem = detectSemester(dateStr);
+
+      let sess = findSessionByLabAndDate(labId, dateStr);
+      if (!sess) {
+        if (!isBlankChecklist) {
+          showToast('Belum ada data tersimpan pada tanggal tersebut. Mencetak template default.', 'info');
+        }
+        sess = createEmptyLabSession(dateStr, sem, labId);
+      }
+
+      const printArea = document.getElementById('print-area');
+      printArea.innerHTML = buildPrintableLabHTML(sess, isBlankChecklist);
+      window.print();
+    }
+
+    function triggerPrintAllLabs() {
+      const dateStr = document.getElementById('print-date-input').value || getTodayISO();
+      const sem = detectSemester(dateStr);
+      const printArea = document.getElementById('print-area');
+
+      const pages = LABS.map((lab, idx) => {
+        let sess = findSessionByLabAndDate(lab.id, dateStr) || getLatestSessionForLab(lab.id) || createEmptyLabSession(dateStr, sem, lab.id);
+        const pageBreak = idx > 0 ? '<div class="page-break"></div>' : '';
+        return pageBreak + buildPrintableLabHTML(sess, false);
+      });
+
+      printArea.innerHTML = pages.join('');
+      window.print();
+    }
+
+    /**
+     * EKSPOR EXCEL (.XLSX) MENGGUNAKAN SHEETJS
+     */
+    function exportExcelSingleLab() {
+      const labId = document.getElementById('print-lab-select').value;
+      const dateStr = document.getElementById('print-date-input').value || getTodayISO();
+      const sem = detectSemester(dateStr);
+
+      const sess = findSessionByLabAndDate(labId, dateStr) || getLatestSessionForLab(labId) || createEmptyLabSession(dateStr, sem, labId);
+      generateExcelWorkbook([sess], `Laporan_${sess.labShortName.replace(/\s+/g, '_')}_${sess.date}.xlsx`);
+    }
+
+    function exportExcelAllLabs() {
+      const dateStr = document.getElementById('print-date-input').value || getTodayISO();
+      const sem = detectSemester(dateStr);
+
+      const sessionsToExport = LABS.map(lab => {
+        return findSessionByLabAndDate(lab.id, dateStr) || getLatestSessionForLab(lab.id) || createEmptyLabSession(dateStr, sem, lab.id);
+      });
+
+      generateExcelWorkbook(sessionsToExport, `Laporan_Gabungan_Semua_Labkom_${dateStr}.xlsx`);
+    }
+
+    function generateExcelWorkbook(sessionsArray, filename) {
+      if (typeof XLSX === 'undefined') {
+        showToast('Library Excel belum termuat. Periksa koneksi internet Anda.', 'error');
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
+
+      // SHEET 1: REKAPITULASI PER LAB
+      const summaryRows = [
+        ['SISTEM PEMERIKSAAN LABORATORIUM KOMPUTER'],
+        ['Tanggal Ekspor:', formatIndoDateFull(getTodayISO())],
+        [],
+        ['Laboratorium', 'Tanggal Periksa', 'Semester', 'Petugas', 'Status', 'Total PC', 'Baik', 'Rusak', 'Perbaikan', 'Hilang', 'Dipindah', 'Catatan Umum']
+      ];
+
+      sessionsArray.forEach(s => {
+        let b = 0, r = 0, p = 0, h = 0, d = 0;
+        s.pcs.forEach(pc => {
+          Object.values(pc.components).forEach(v => {
+            if (v === 'Baik') b++;
+            else if (v === 'Rusak') r++;
+            else if (v === 'Perbaikan') p++;
+            else if (v === 'Tidak Ada / Hilang') h++;
+            else if (v === 'Dipindah') d++;
+          });
+        });
+        summaryRows.push([
+          s.labName,
+          formatIndoDateFull(s.date),
+          `Semester ${s.semester}`,
+          s.officer,
+          s.status,
+          s.pcCount,
+          b, r, p, h, d,
+          s.generalNotes || '-'
+        ]);
+      });
+
+      const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+      wsSummary['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 10 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 8 }, { wch: 10 }, { wch: 30 }];
+      XLSX.utils.book_append_sheet(wb, wsSummary, 'Rekap Laboratorium');
+
+      // SHEET 2: RINCIAN PER PC (7 KOMPONEN)
+      const detailRows = [
+        ['Laboratorium', 'Tanggal', 'Semester', 'Petugas', 'No. PC', 'PC / CPU', 'Monitor', 'Mouse', 'Keyboard', 'Kabel Power Monitor', 'Kabel Power PC', 'Kabel VGA', 'Catatan Kerusakan']
+      ];
+
+      const issueRows = [
+        ['Laboratorium', 'Tanggal', 'No. PC', 'Komponen Bermasalah', 'Status Kondisi', 'Catatan Kerusakan', 'Petugas']
+      ];
+
+      sessionsArray.forEach(s => {
+        s.pcs.forEach(pc => {
+          detailRows.push([
+            s.labShortName,
+            s.date,
+            s.semester,
+            s.officer,
+            pc.pcNumber,
+            pc.components.cpu,
+            pc.components.monitor,
+            pc.components.mouse,
+            pc.components.keyboard,
+            pc.components.pwr_monitor,
+            pc.components.pwr_pc,
+            pc.components.vga,
+            pc.note || ''
+          ]);
+
+          COMPONENTS.forEach(c => {
+            const val = pc.components[c.id];
+            if (val !== 'Baik') {
+              issueRows.push([
+                s.labShortName,
+                s.date,
+                pc.pcNumber,
+                c.label,
+                val,
+                pc.note || '-',
+                s.officer
+              ]);
+            }
+          });
+        });
+      });
+
+      const wsDetail = XLSX.utils.aoa_to_sheet(detailRows);
+      wsDetail['!cols'] = [{ wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 16 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 16 }, { wch: 14 }, { wch: 32 }];
+      XLSX.utils.book_append_sheet(wb, wsDetail, 'Rincian Unit PC');
+
+      // SHEET 3: DAFTAR KENDALA / RUSAK / HILANG
+      const wsIssues = XLSX.utils.aoa_to_sheet(issueRows);
+      wsIssues['!cols'] = [{ wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 22 }, { wch: 18 }, { wch: 32 }, { wch: 16 }];
+      XLSX.utils.book_append_sheet(wb, wsIssues, 'Daftar Rusak & Hilang');
+
+      XLSX.writeFile(wb, filename);
+      showToast(`File Excel "${filename}" berhasil diunduh.`, 'success');
+    }
+
+    /**
+     * 9. BACKUP, RESTORE & DEMO DATA
+     */
+    function renderBackupView() {
+      const count = Object.keys(appData.sessions).length;
+      document.getElementById('backup-session-count').textContent = `${count} Sesi Pemeriksaan`;
+    }
+
+    function downloadBackupJSON() {
+      const payload = {
+        appName: 'SISTEM PEMERIKSAAN LABORATORIUM KOMPUTER',
+        exportedAt: new Date().toISOString(),
+        version: 1,
+        data: appData
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Backup_Labkom_${getTodayISO()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('File backup JSON berhasil diunduh.', 'success');
+    }
+
+    function handleRestoreJSON() {
+      const fileInput = document.getElementById('restore-file-input');
+      const file = fileInput.files[0];
+      if (!file) {
+        showToast('Pilih file backup (.json) terlebih dahulu.', 'error');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          const rootData = parsed.data ? parsed.data : parsed;
+          const incomingSessions = rootData.sessions;
+          if (!incomingSessions || typeof incomingSessions !== 'object') {
+            throw new Error('Format file tidak valid.');
+          }
+
+          const keys = Object.keys(incomingSessions);
+          keys.forEach(k => {
+            appData.sessions[k] = incomingSessions[k];
+          });
+
+          if (rootData.labCounts && typeof rootData.labCounts === 'object') {
+            Object.keys(rootData.labCounts).forEach(labId => {
+              const incomingVal = Number(rootData.labCounts[labId]) || 0;
+              if (incomingVal > (appData.labCounts[labId] || 0)) {
+                appData.labCounts[labId] = incomingVal;
+              }
+            });
+          }
+
+          if (Array.isArray(rootData.inventoryLogs)) {
+            const existingIds = new Set(appData.inventoryLogs.map(i => i.id));
+            rootData.inventoryLogs.forEach(item => {
+              if (!existingIds.has(item.id)) {
+                appData.inventoryLogs.push(item);
+              }
+            });
+          }
+
+          syncLabsFromAppData();
+          saveDatabase();
+          renderBackupView();
+          fileInput.value = '';
+          showToast(`Berhasil memulihkan ${keys.length} sesi pemeriksaan & data inventaris ke database.`, 'success');
+        } catch (err) {
+          showToast('File JSON rusak atau bukan format backup Sistem Labkom.', 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function confirmSeedDemoData() {
+      showConfirmModal({
+        title: 'Isi Data Contoh Pemeriksaan?',
+        subtitle: 'Simulasi Data 5 Laboratorium',
+        message: 'Sistem akan menambahkan contoh hasil pemeriksaan untuk Lab 1 sampai Lab 5 pada tanggal hari ini agar Anda dapat langsung menguji grafik, laporan, cetak PDF, dan ekspor Excel.',
+        confirmText: 'Ya, Isi Data Contoh',
+        onConfirm: () => {
+          const today = getTodayISO();
+          const sem = detectSemester(today);
+          const officer = getActiveOfficer();
+
+          LABS.forEach((lab, idx) => {
+            const sess = createEmptyLabSession(today, sem, lab.id);
+            sess.officer = officer;
+            sess.status = idx === 4 ? 'Sedang Diperiksa' : 'Selesai';
+            sess.generalNotes = `Kondisi ruangan ${lab.shortName} rapi, kelistrikan stabil.`;
+
+            // Tambahkan variasi kondisi realistis pada beberapa PC
+            if (sess.pcs[1]) {
+              sess.pcs[1].components.mouse = 'Rusak';
+              sess.pcs[1].note = 'Klik kiri mouse macet, perlu penggantian unit baru.';
+            }
+            if (sess.pcs[4] && lab.id !== 'lab5') {
+              sess.pcs[4].components.vga = 'Perbaikan';
+              sess.pcs[4].note = 'Tampilan monitor berkedip, kabel VGA sedang dicek.';
+            }
+            if (sess.pcs[7] && (lab.id === 'lab2' || lab.id === 'lab4')) {
+              sess.pcs[7].components.keyboard = 'Tidak Ada / Hilang';
+              sess.pcs[7].note = 'Keyboard dipinjam sementara untuk ruang guru.';
+            }
+            if (sess.pcs[10] && lab.id === 'lab3') {
+              sess.pcs[10].components.monitor = 'Dipindah';
+              sess.pcs[10].note = 'Monitor dipindahkan ke meja operator lab.';
+            }
+
+            appData.sessions[sess.sessionKey] = sess;
+          });
+
+          saveDatabase();
+          renderBackupView();
+          showToast('Data contoh 5 laboratorium berhasil ditambahkan!', 'success');
+        }
+      });
+    }
+
+    function confirmResetAllData() {
+      showConfirmModal({
+        title: 'Hapus Seluruh Data Permanen?',
+        subtitle: 'Peringatan Reset Database',
+        message: 'Semua riwayat pemeriksaan dan log inventaris akan dihapus bersih, dan kapasitas unit PC dikembalikan ke standar awal (106 unit). Pastikan Anda sudah melakukan Backup JSON jika diperlukan.',
+        confirmText: 'Ya, Reset Semua Data',
+        isDanger: true,
+        onConfirm: () => {
+          appData = {
+            sessions: {},
+            labCounts: { lab1: 20, lab2: 20, lab3: 23, lab4: 29, lab5: 14 },
+            inventoryLogs: []
+          };
+          syncLabsFromAppData();
+          saveDatabase();
+          renderBackupView();
+          showToast('Seluruh database pemeriksaan & inventaris telah direset.', 'info');
+        }
+      });
+    }
+
+    /**
+     * BOOTSTRAP ON WINDOW LOAD
+     */
+    window.onload = function() {
+      lucide.createIcons();
+      checkAuth();
+    };
+  </script>
+</body>
+</html>

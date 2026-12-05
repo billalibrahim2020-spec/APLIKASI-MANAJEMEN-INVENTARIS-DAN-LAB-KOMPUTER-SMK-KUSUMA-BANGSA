@@ -1,0 +1,8 @@
+{
+  "name": "Sistem Pemeriksaan Laboratorium Komputer",
+  "description": "Aplikasi monitoring inventaris, pemeriksaan kondisi perangkat keras komputer sekolah, penjadwalan rutin, laporan analisis, cetak A4/PDF, ekspor Excel (.xlsx), dan backup/restore data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
