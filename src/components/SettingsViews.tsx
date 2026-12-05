@@ -1,5 +1,5 @@
-import { Building2, FolderPlus, MapPin, Plus, Save, Shield, Trash2, Users } from 'lucide-react';
-import { FormEvent, useState } from 'react';
+import { Building2, Cloud, FolderPlus, MapPin, Plus, Save, Shield, Trash2, Users } from 'lucide-react';
+import { FormEvent, useEffect, useState } from 'react';
 import {
   AppData,
   AppUserAccount,
@@ -7,6 +7,7 @@ import {
   LabConfig,
   LabId,
   SchoolSettings,
+  StaffInviteRecord,
   UserRole,
 } from '../types';
 
@@ -32,6 +33,17 @@ export function SettingsLabsView({ labs, onSaveLabConfig, onNotify }: SettingsLa
     });
     return map;
   });
+
+  useEffect(() => {
+    const map = {} as Record<
+      LabId,
+      { name: string; count: number; status: LabAvailabilityStatus }
+    >;
+    labs.forEach((l) => {
+      map[l.id] = { name: l.name, count: l.count, status: l.status };
+    });
+    setDrafts(map);
+  }, [labs]);
 
   const handleSave = (labId: LabId) => {
     const d = drafts[labId];
@@ -237,6 +249,11 @@ export function SettingsListView({ kind, items, onAdd, onDelete }: SettingsListP
 
 interface SettingsAppProps {
   appData: AppData;
+  isCloudAdmin?: boolean;
+  staffInvites?: StaffInviteRecord[];
+  onAddStaffInvite?: (email: string, fullName: string, role: UserRole) => Promise<void>;
+  onToggleStaffInvite?: (inviteId: string, nextActive: boolean) => Promise<void>;
+  onDeleteStaffInvite?: (inviteId: string) => Promise<void>;
   onUpdateSchoolSettings: (settings: SchoolSettings) => void;
   onAddUser: (user: Omit<AppUserAccount, 'id'>) => void;
   onToggleUser: (userId: string) => void;
@@ -246,6 +263,11 @@ interface SettingsAppProps {
 
 export function SettingsAppView({
   appData,
+  isCloudAdmin = false,
+  staffInvites = [],
+  onAddStaffInvite,
+  onToggleStaffInvite,
+  onDeleteStaffInvite,
   onUpdateSchoolSettings,
   onAddUser,
   onToggleUser,
@@ -257,6 +279,15 @@ export function SettingsAppView({
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<UserRole>('Petugas Lab');
+
+  // Cloud Google account invitation fields
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('Petugas Lab');
+
+  useEffect(() => {
+    setSettings(appData.schoolSettings);
+  }, [appData.schoolSettings]);
 
   const handleSaveSettings = (e: FormEvent) => {
     e.preventDefault();
@@ -276,6 +307,14 @@ export function SettingsAppView({
     setUsername('');
     setPassword('');
     setFullName('');
+  };
+
+  const handleCreateInvite = (e: FormEvent) => {
+    e.preventDefault();
+    if (!inviteEmail.trim() || !inviteName.trim() || !onAddStaffInvite) return;
+    void onAddStaffInvite(inviteEmail.trim(), inviteName.trim(), inviteRole);
+    setInviteEmail('');
+    setInviteName('');
   };
 
   return (
@@ -365,6 +404,121 @@ export function SettingsAppView({
           </button>
         </div>
       </form>
+
+      {/* Cloud Authorized Google Accounts (Multi-Device Firebase Sync) */}
+      {isCloudAdmin && onAddStaffInvite && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5">
+          <div className="flex items-center gap-3 pb-3 border-b border-slate-100">
+            <Cloud className="w-5 h-5 text-blue-700" />
+            <div>
+              <h3 className="font-bold text-slate-900 text-base">
+                Akun Google Terotorisasi (Sinkronisasi Multi-Perangkat)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Tambahkan email Google guru atau petugas agar dapat login di perangkat lain dengan
+                sinkronisasi database real-time
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleCreateInvite} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <input
+              type="text"
+              required
+              value={inviteName}
+              onChange={(e) => setInviteName(e.target.value)}
+              placeholder="Nama lengkap petugas"
+              className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
+            />
+            <input
+              type="email"
+              required
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder="Alamat email Google (@gmail.com)"
+              className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
+            />
+            <select
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as UserRole)}
+              className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50"
+            >
+              <option value="Admin">Admin</option>
+              <option value="Petugas Lab">Petugas Lab</option>
+              <option value="Viewer">Viewer (Hanya Lihat)</option>
+            </select>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold"
+            >
+              + Tambah Email Google
+            </button>
+          </form>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
+                <tr>
+                  <th className="py-2.5 px-4">Nama Petugas</th>
+                  <th className="py-2.5 px-4">Email Google</th>
+                  <th className="py-2.5 px-4">Hak Akses</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {staffInvites.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 px-4 text-center text-slate-400">
+                      Belum ada email Google tambahan. Anda tetap bisa login menggunakan akun admin
+                      utama pada perangkat lain.
+                    </td>
+                  </tr>
+                ) : (
+                  staffInvites.map((inv) => (
+                    <tr key={inv.id}>
+                      <td className="py-2.5 px-4 font-semibold">{inv.fullName}</td>
+                      <td className="py-2.5 px-4 font-mono">{inv.email}</td>
+                      <td className="py-2.5 px-4 font-semibold text-blue-800">{inv.role}</td>
+                      <td className="py-2.5 px-4">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                            inv.active
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {inv.active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right space-x-1">
+                        {onToggleStaffInvite && (
+                          <button
+                            type="button"
+                            onClick={() => void onToggleStaffInvite(inv.id, !inv.active)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                          >
+                            {inv.active ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                        )}
+                        {onDeleteStaffInvite && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteStaffInvite(inv.id)}
+                            className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* User Access & Roles */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5">

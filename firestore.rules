@@ -1,0 +1,661 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives & RBAC Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'billalibrahim2020@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasActiveStaffDoc() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/staff_members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/staff_members/$(request.auth.uid)).data.active == true;
+    }
+
+    function isAuthorizedStaff() {
+      return isAdmin() || hasActiveStaffDoc();
+    }
+
+    function isOperator() {
+      return isAdmin() || (
+        hasActiveStaffDoc() &&
+        get(/databases/$(database)/documents/staff_members/$(request.auth.uid)).data.role in ['Admin', 'Petugas Lab']
+      );
+    }
+
+    function isShortStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidLabId(labId) {
+      return labId in ['lab1', 'lab2', 'lab3', 'lab4', 'lab5'];
+    }
+
+    function isValidAssetCondition(cond) {
+      return cond in ['Baik', 'Rusak Ringan', 'Rusak Berat', 'Dalam Perbaikan', 'Tidak Dapat Digunakan'];
+    }
+
+    function isValidRole(role) {
+      return role in ['Admin', 'Petugas Lab', 'Viewer'];
+    }
+
+    function isValidLabCountVal(val) {
+      return val is int && val >= 0 && val <= 500;
+    }
+
+    function isValidLabStatusVal(val) {
+      return val in ['Tersedia', 'Tidak Dapat Digunakan'];
+    }
+
+    function validCreateTimestamps(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function validUpdateTimestamps(data) {
+      return data.createdAt == existing().createdAt && data.updatedAt == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isNonEmptyStr(data.email, 200) &&
+        isNonEmptyStr(data.displayName, 200) &&
+        (!('photoURL' in data) || isShortStr(data.photoURL, 500)) &&
+        isValidRole(data.role);
+    }
+
+    function isValidAdminRole(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isNonEmptyStr(data.email, 200) &&
+        isValidId(data.grantedBy);
+    }
+
+    function isValidStaffInvite(data, inviteId) {
+      return data.keys().hasAll(['id', 'email', 'fullName', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'email', 'fullName', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == inviteId &&
+        isNonEmptyStr(data.email, 200) &&
+        isNonEmptyStr(data.fullName, 200) &&
+        isValidRole(data.role) &&
+        data.active is bool &&
+        isValidId(data.invitedBy);
+    }
+
+    function isValidStaffMember(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'inviteId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'inviteId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isNonEmptyStr(data.email, 200) &&
+        isNonEmptyStr(data.displayName, 200) &&
+        isValidRole(data.role) &&
+        data.active is bool &&
+        isValidId(data.inviteId);
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll([
+          'schoolSettings', 'labCounts', 'labStatuses', 'labNames',
+          'categories', 'locations', 'labDeviceTypes', 'initialized',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'schoolSettings', 'labCounts', 'labStatuses', 'labNames',
+          'categories', 'locations', 'labDeviceTypes', 'initialized',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.schoolSettings is map &&
+        data.schoolSettings.keys().hasAll(['schoolName', 'schoolSubtitle', 'principalName', 'principalNip', 'labHeadName']) &&
+        data.schoolSettings.keys().hasOnly(['schoolName', 'schoolSubtitle', 'principalName', 'principalNip', 'labHeadName']) &&
+        isNonEmptyStr(data.schoolSettings.schoolName, 200) &&
+        isShortStr(data.schoolSettings.schoolSubtitle, 200) &&
+        isShortStr(data.schoolSettings.principalName, 200) &&
+        isShortStr(data.schoolSettings.principalNip, 100) &&
+        isShortStr(data.schoolSettings.labHeadName, 200) &&
+        data.labCounts is map &&
+        data.labCounts.keys().hasAll(['lab1', 'lab2', 'lab3', 'lab4', 'lab5']) &&
+        data.labCounts.keys().hasOnly(['lab1', 'lab2', 'lab3', 'lab4', 'lab5']) &&
+        isValidLabCountVal(data.labCounts.lab1) &&
+        isValidLabCountVal(data.labCounts.lab2) &&
+        isValidLabCountVal(data.labCounts.lab3) &&
+        isValidLabCountVal(data.labCounts.lab4) &&
+        isValidLabCountVal(data.labCounts.lab5) &&
+        data.labStatuses is map &&
+        data.labStatuses.keys().hasAll(['lab1', 'lab2', 'lab3', 'lab4', 'lab5']) &&
+        data.labStatuses.keys().hasOnly(['lab1', 'lab2', 'lab3', 'lab4', 'lab5']) &&
+        isValidLabStatusVal(data.labStatuses.lab1) &&
+        isValidLabStatusVal(data.labStatuses.lab2) &&
+        isValidLabStatusVal(data.labStatuses.lab3) &&
+        isValidLabStatusVal(data.labStatuses.lab4) &&
+        isValidLabStatusVal(data.labStatuses.lab5) &&
+        data.labNames is map &&
+        data.labNames.keys().hasAll(['lab1', 'lab2', 'lab3', 'lab4', 'lab5']) &&
+        data.labNames.keys().hasOnly(['lab1', 'lab2', 'lab3', 'lab4', 'lab5']) &&
+        isNonEmptyStr(data.labNames.lab1, 200) &&
+        isNonEmptyStr(data.labNames.lab2, 200) &&
+        isNonEmptyStr(data.labNames.lab3, 200) &&
+        isNonEmptyStr(data.labNames.lab4, 200) &&
+        isNonEmptyStr(data.labNames.lab5, 200) &&
+        data.categories is list &&
+        data.categories.size() <= 100 &&
+        (data.categories.size() == 0 || isNonEmptyStr(data.categories[0], 200)) &&
+        data.locations is list &&
+        data.locations.size() <= 100 &&
+        (data.locations.size() == 0 || isNonEmptyStr(data.locations[0], 200)) &&
+        data.labDeviceTypes is list &&
+        data.labDeviceTypes.size() <= 100 &&
+        (data.labDeviceTypes.size() == 0 || isNonEmptyStr(data.labDeviceTypes[0], 200)) &&
+        data.initialized is bool &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidLabUnit(data, unitId) {
+      return data.keys().hasAll([
+          'id', 'code', 'unitNumber', 'name', 'deviceType', 'labId',
+          'brand', 'model', 'specs', 'condition', 'unitStatus', 'notes',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'unitNumber', 'name', 'deviceType', 'labId',
+          'brand', 'model', 'specs', 'serialNumber', 'condition', 'unitStatus', 'notes',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == unitId &&
+        isNonEmptyStr(data.code, 100) &&
+        data.unitNumber is int &&
+        data.unitNumber >= 0 &&
+        data.unitNumber <= 10000 &&
+        isNonEmptyStr(data.name, 200) &&
+        isNonEmptyStr(data.deviceType, 100) &&
+        isValidLabId(data.labId) &&
+        isShortStr(data.brand, 200) &&
+        isShortStr(data.model, 200) &&
+        isShortStr(data.specs, 1500) &&
+        (!('serialNumber' in data) || isShortStr(data.serialNumber, 200)) &&
+        isValidAssetCondition(data.condition) &&
+        data.unitStatus in ['Aktif', 'Tidak Aktif', 'Dipindahkan', 'Dihapus dari inventaris'] &&
+        isShortStr(data.notes, 1500) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidInspectionSession(data, sessionKey) {
+      return data.keys().hasAll([
+          'sessionKey', 'date', 'dayName', 'semester', 'labId', 'labName',
+          'labShortName', 'pcCount', 'officer', 'generalNotes', 'status',
+          'pcs', 'extraDevices', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionKey', 'date', 'dayName', 'semester', 'labId', 'labName',
+          'labShortName', 'pcCount', 'officer', 'generalNotes', 'status',
+          'pcs', 'extraDevices', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.sessionKey) &&
+        data.sessionKey == sessionKey &&
+        isNonEmptyStr(data.date, 40) &&
+        isNonEmptyStr(data.dayName, 40) &&
+        data.semester in ['Ganjil', 'Genap'] &&
+        isValidLabId(data.labId) &&
+        isNonEmptyStr(data.labName, 200) &&
+        isNonEmptyStr(data.labShortName, 200) &&
+        data.pcCount is int &&
+        data.pcCount >= 0 &&
+        data.pcCount <= 500 &&
+        isNonEmptyStr(data.officer, 200) &&
+        isShortStr(data.generalNotes, 1500) &&
+        data.status in ['Belum Diperiksa', 'Sedang Diperiksa', 'Selesai'] &&
+        data.pcs is list &&
+        data.pcs.size() <= 250 &&
+        (data.pcs.size() == 0 || data.pcs[0] is map) &&
+        data.extraDevices is list &&
+        data.extraDevices.size() <= 250 &&
+        (data.extraDevices.size() == 0 || data.extraDevices[0] is map) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSchoolItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'category', 'brand', 'model', 'qty', 'unit',
+          'purchaseDate', 'fundingSource', 'location', 'condition', 'notes',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'name', 'category', 'brand', 'model', 'serialNumber',
+          'qty', 'unit', 'purchaseDate', 'fundingSource', 'purchasePrice',
+          'location', 'condition', 'photoDataUrl', 'notes', 'createdBy',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == itemId &&
+        isNonEmptyStr(data.code, 100) &&
+        isNonEmptyStr(data.name, 200) &&
+        isNonEmptyStr(data.category, 200) &&
+        isShortStr(data.brand, 200) &&
+        isShortStr(data.model, 200) &&
+        (!('serialNumber' in data) || isShortStr(data.serialNumber, 200)) &&
+        data.qty is int &&
+        data.qty >= 0 &&
+        data.qty <= 1000000 &&
+        isNonEmptyStr(data.unit, 60) &&
+        isShortStr(data.purchaseDate, 40) &&
+        isShortStr(data.fundingSource, 200) &&
+        (!('purchasePrice' in data) || (data.purchasePrice is number && data.purchasePrice >= 0)) &&
+        isNonEmptyStr(data.location, 200) &&
+        isValidAssetCondition(data.condition) &&
+        (!('photoDataUrl' in data) || isShortStr(data.photoDataUrl, 200000)) &&
+        isShortStr(data.notes, 1500) &&
+        isNonEmptyStr(data.createdBy, 200) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidInventoryLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'category', 'deviceType', 'labId', 'labShortName', 'qty',
+          'detailRange', 'date', 'specs', 'officer', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'category', 'deviceType', 'labId', 'labShortName', 'qty',
+          'startIndex', 'endIndex', 'detailRange', 'date', 'specs', 'officer',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == logId &&
+        data.category in ['Unit PC Baru', 'Perangkat Tambahan'] &&
+        isNonEmptyStr(data.deviceType, 100) &&
+        isValidLabId(data.labId) &&
+        isNonEmptyStr(data.labShortName, 200) &&
+        data.qty is int &&
+        data.qty >= 0 &&
+        (!('startIndex' in data) || data.startIndex is int) &&
+        (!('endIndex' in data) || data.endIndex is int) &&
+        isShortStr(data.detailRange, 400) &&
+        isShortStr(data.date, 40) &&
+        isShortStr(data.specs, 1500) &&
+        isNonEmptyStr(data.officer, 200) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidInventoryHistory(data, historyId) {
+      return data.keys().hasAll([
+          'id', 'itemId', 'itemCode', 'itemName', 'action', 'location',
+          'officer', 'notes', 'changedAt', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'itemId', 'itemCode', 'itemName', 'action',
+          'previousCondition', 'newCondition', 'location',
+          'officer', 'notes', 'changedAt', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == historyId &&
+        isValidId(data.itemId) &&
+        isNonEmptyStr(data.itemCode, 100) &&
+        isNonEmptyStr(data.itemName, 200) &&
+        data.action in ['Tambah', 'Edit', 'Hapus', 'Perubahan Kondisi', 'Peminjaman', 'Pengembalian'] &&
+        (!('previousCondition' in data) || isValidAssetCondition(data.previousCondition)) &&
+        (!('newCondition' in data) || isValidAssetCondition(data.newCondition)) &&
+        isShortStr(data.location, 200) &&
+        isNonEmptyStr(data.officer, 200) &&
+        isShortStr(data.notes, 1500) &&
+        isNonEmptyStr(data.changedAt, 60) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidQuantityChangeLog(data, qlogId) {
+      return data.keys().hasAll([
+          'id', 'targetScope', 'itemId', 'itemCode', 'itemName', 'transactionType',
+          'location', 'previousQty', 'deltaQty', 'finalQty', 'changeDate',
+          'reason', 'officer', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'targetScope', 'itemId', 'itemCode', 'itemName', 'transactionType',
+          'location', 'targetLocation', 'previousQty', 'deltaQty', 'finalQty', 'changeDate',
+          'reason', 'officer', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == qlogId &&
+        data.targetScope in ['Lab Komputer', 'Inventaris Sekolah'] &&
+        isValidId(data.itemId) &&
+        isNonEmptyStr(data.itemCode, 100) &&
+        isNonEmptyStr(data.itemName, 200) &&
+        data.transactionType in [
+          'Penyesuaian Langsung', 'Barang Masuk', 'Barang Keluar',
+          'Penambahan Barang', 'Pengurangan Barang', 'Mutasi Antar-Lokasi', 'Penghapusan Unit'
+        ] &&
+        isNonEmptyStr(data.location, 200) &&
+        (!('targetLocation' in data) || isShortStr(data.targetLocation, 200)) &&
+        data.previousQty is int &&
+        data.deltaQty is int &&
+        data.finalQty is int &&
+        isShortStr(data.changeDate, 40) &&
+        isShortStr(data.reason, 1500) &&
+        isNonEmptyStr(data.officer, 200) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidItemLoan(data, loanId) {
+      return data.keys().hasAll([
+          'id', 'transactionNo', 'borrowerName', 'borrowerRole', 'itemId',
+          'itemCode', 'itemName', 'qty', 'borrowDate', 'plannedReturnDate',
+          'purpose', 'conditionBefore', 'servedBy', 'notes', 'status',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'transactionNo', 'borrowerName', 'borrowerIdNo', 'borrowerRole',
+          'itemId', 'itemCode', 'itemName', 'qty', 'borrowDate', 'plannedReturnDate',
+          'actualReturnDate', 'purpose', 'conditionBefore', 'conditionAfter',
+          'damageNote', 'servedBy', 'receivedBy', 'notes', 'returnNotes', 'status',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == loanId &&
+        isNonEmptyStr(data.transactionNo, 100) &&
+        isNonEmptyStr(data.borrowerName, 200) &&
+        (!('borrowerIdNo' in data) || isShortStr(data.borrowerIdNo, 100)) &&
+        isNonEmptyStr(data.borrowerRole, 200) &&
+        isValidId(data.itemId) &&
+        isNonEmptyStr(data.itemCode, 100) &&
+        isNonEmptyStr(data.itemName, 200) &&
+        data.qty is int &&
+        data.qty >= 1 &&
+        isShortStr(data.borrowDate, 40) &&
+        isShortStr(data.plannedReturnDate, 40) &&
+        (!('actualReturnDate' in data) || isShortStr(data.actualReturnDate, 40)) &&
+        isShortStr(data.purpose, 1500) &&
+        isValidAssetCondition(data.conditionBefore) &&
+        (!('conditionAfter' in data) || isValidAssetCondition(data.conditionAfter)) &&
+        (!('damageNote' in data) || isShortStr(data.damageNote, 1500)) &&
+        isNonEmptyStr(data.servedBy, 200) &&
+        (!('receivedBy' in data) || isShortStr(data.receivedBy, 200)) &&
+        isShortStr(data.notes, 1500) &&
+        (!('returnNotes' in data) || isShortStr(data.returnNotes, 1500)) &&
+        data.status in [
+          'Menunggu Persetujuan', 'Dipinjam', 'Sudah Dikembalikan',
+          'Terlambat Dikembalikan', 'Dibatalkan'
+        ] &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidLabLoan(data, bookingId) {
+      return data.keys().hasAll([
+          'id', 'bookingNo', 'borrowerName', 'borrowerRole', 'labId', 'labName',
+          'useDate', 'startTime', 'endTime', 'participantCount', 'subjectOrActivity',
+          'purpose', 'approvedBy', 'notes', 'status', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'bookingNo', 'borrowerName', 'borrowerIdNo', 'borrowerRole', 'labId', 'labName',
+          'useDate', 'startTime', 'endTime', 'participantCount', 'subjectOrActivity',
+          'purpose', 'approvedBy', 'notes', 'status', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == bookingId &&
+        isNonEmptyStr(data.bookingNo, 100) &&
+        isNonEmptyStr(data.borrowerName, 200) &&
+        (!('borrowerIdNo' in data) || isShortStr(data.borrowerIdNo, 100)) &&
+        isNonEmptyStr(data.borrowerRole, 200) &&
+        isValidLabId(data.labId) &&
+        isNonEmptyStr(data.labName, 200) &&
+        isShortStr(data.useDate, 40) &&
+        isShortStr(data.startTime, 20) &&
+        isShortStr(data.endTime, 20) &&
+        data.participantCount is int &&
+        data.participantCount >= 0 &&
+        isNonEmptyStr(data.subjectOrActivity, 200) &&
+        isShortStr(data.purpose, 1500) &&
+        isNonEmptyStr(data.approvedBy, 200) &&
+        isShortStr(data.notes, 1500) &&
+        data.status in ['Sudah Dipesan', 'Sedang Digunakan', 'Selesai Digunakan', 'Dibatalkan', 'Ditolak'] &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+    match /user_profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        validCreateTimestamps(incoming()) &&
+        (isAdmin() || (isOwner(userId) && incoming().role == 'Viewer'));
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        validUpdateTimestamps(incoming()) && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().uid == existing().uid &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidAdminRole(incoming(), userId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(userId) && isAdmin() && isValidAdminRole(incoming(), userId) && validUpdateTimestamps(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'grantedBy', 'updatedAt']);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /staff_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+      allow list: if isAdmin() || (
+        isVerified() &&
+        existing().email == request.auth.token.email
+      );
+      allow create: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming(), inviteId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming(), inviteId) && validUpdateTimestamps(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'active', 'invitedBy', 'updatedAt']);
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    match /staff_members/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidStaffMember(incoming(), userId) && validCreateTimestamps(incoming()) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          incoming().email == request.auth.token.email &&
+          incoming().active == true &&
+          exists(/databases/$(database)/documents/staff_invites/$(incoming().inviteId)) &&
+          get(/databases/$(database)/documents/staff_invites/$(incoming().inviteId)).data.email == request.auth.token.email &&
+          get(/databases/$(database)/documents/staff_invites/$(incoming().inviteId)).data.active == true &&
+          incoming().role == get(/databases/$(database)/documents/staff_invites/$(incoming().inviteId)).data.role
+        )
+      );
+      allow update: if isValidId(userId) && isValidStaffMember(incoming(), userId) && validUpdateTimestamps(incoming()) && (
+        isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'active', 'updatedAt'])
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'main' && isAuthorizedStaff();
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) && configId == 'main' && isOperator() &&
+        isValidAppConfig(incoming()) && validCreateTimestamps(incoming());
+      allow update: if isValidId(configId) && configId == 'main' && isOperator() &&
+        isValidAppConfig(incoming()) && validUpdateTimestamps(incoming()) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'labCounts', 'labStatuses', 'labNames', 'categories', 'locations',
+            'labDeviceTypes', 'initialized', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /lab_units/{unitId} {
+      allow get: if isValidId(unitId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(unitId) && isOperator() && isValidLabUnit(incoming(), unitId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(unitId) && isOperator() && isValidLabUnit(incoming(), unitId) && validUpdateTimestamps(incoming()) && (
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'unitNumber', 'name', 'deviceType', 'labId', 'brand', 'model',
+          'specs', 'serialNumber', 'condition', 'unitStatus', 'notes', 'updatedBy', 'updatedAt'
+        ])
+      );
+      allow delete: if isValidId(unitId) && isOperator();
+    }
+
+    match /inspection_sessions/{sessionKey} {
+      allow get: if isValidId(sessionKey) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(sessionKey) && isOperator() && isValidInspectionSession(incoming(), sessionKey) && validCreateTimestamps(incoming());
+      allow update: if isValidId(sessionKey) && isOperator() && isValidInspectionSession(incoming(), sessionKey) && validUpdateTimestamps(incoming()) && (
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'labName', 'labShortName', 'pcCount', 'officer', 'generalNotes',
+          'status', 'pcs', 'extraDevices', 'updatedBy', 'updatedAt'
+        ])
+      );
+      allow delete: if isValidId(sessionKey) && isOperator();
+    }
+
+    match /school_inventory/{itemId} {
+      allow get: if isValidId(itemId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(itemId) && isOperator() && isValidSchoolItem(incoming(), itemId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(itemId) && isOperator() && isValidSchoolItem(incoming(), itemId) && validUpdateTimestamps(incoming()) && (
+        isAdmin() || (
+          incoming().createdBy == existing().createdBy &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'brand', 'model', 'serialNumber', 'qty', 'unit',
+            'purchaseDate', 'fundingSource', 'purchasePrice', 'location', 'condition',
+            'photoDataUrl', 'notes', 'updatedBy', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(itemId) && isOperator();
+    }
+
+    match /inventory_logs/{logId} {
+      allow get: if isValidId(logId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(logId) && isOperator() && isValidInventoryLog(incoming(), logId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(logId) && isAdmin() && isValidInventoryLog(incoming(), logId) && validUpdateTimestamps(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['specs', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidId(logId) && isOperator();
+    }
+
+    match /inventory_history/{historyId} {
+      allow get: if isValidId(historyId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(historyId) && isOperator() && isValidInventoryHistory(incoming(), historyId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(historyId) && isAdmin() && isValidInventoryHistory(incoming(), historyId) && validUpdateTimestamps(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidId(historyId) && isAdmin();
+    }
+
+    match /quantity_change_logs/{qlogId} {
+      allow get: if isValidId(qlogId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(qlogId) && isOperator() && isValidQuantityChangeLog(incoming(), qlogId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(qlogId) && isAdmin() && isValidQuantityChangeLog(incoming(), qlogId) && validUpdateTimestamps(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidId(qlogId) && isAdmin();
+    }
+
+    match /item_loans/{loanId} {
+      allow get: if isValidId(loanId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(loanId) &&
+        isOperator() &&
+        isValidItemLoan(incoming(), loanId) &&
+        validCreateTimestamps(incoming()) &&
+        existsAfter(/databases/$(database)/documents/school_inventory/$(incoming().itemId));
+      allow update: if isValidId(loanId) && isOperator() && isValidItemLoan(incoming(), loanId) && validUpdateTimestamps(incoming()) && (
+        isAdmin() || (
+          !(existing().status in ['Sudah Dikembalikan', 'Dibatalkan']) &&
+          incoming().itemId == existing().itemId &&
+          incoming().transactionNo == existing().transactionNo &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedBy', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'actualReturnDate', 'conditionAfter', 'damageNote',
+              'receivedBy', 'returnNotes', 'status', 'updatedBy', 'updatedAt'
+            ])
+          )
+        )
+      );
+      allow delete: if isValidId(loanId) && isAdmin();
+    }
+
+    match /lab_loans/{bookingId} {
+      allow get: if isValidId(bookingId) && isAuthorizedStaff();
+      allow list: if isAuthorizedStaff();
+      allow create: if isValidId(bookingId) && isOperator() && isValidLabLoan(incoming(), bookingId) && validCreateTimestamps(incoming());
+      allow update: if isValidId(bookingId) && isOperator() && isValidLabLoan(incoming(), bookingId) && validUpdateTimestamps(incoming()) && (
+        isAdmin() || (
+          !(existing().status in ['Selesai Digunakan', 'Dibatalkan', 'Ditolak']) &&
+          incoming().bookingNo == existing().bookingNo &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedBy', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+  }
+}

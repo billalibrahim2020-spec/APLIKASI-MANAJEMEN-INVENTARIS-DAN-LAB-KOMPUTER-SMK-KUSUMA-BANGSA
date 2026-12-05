@@ -308,13 +308,35 @@ export function SchoolInventoryView({
   const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      onNotify('Ukuran foto maksimal 2MB.', 'error');
+    if (file.size > 5 * 1024 * 1024) {
+      onNotify('Ukuran file foto maksimal 5MB.', 'error');
       return;
     }
     const reader = new FileReader();
     reader.onload = (ev) => {
-      setPhotoDataUrl(String(ev.target?.result || ''));
+      const rawUrl = String(ev.target?.result || '');
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 480;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const compressed = canvas.toDataURL('image/jpeg', 0.78);
+          setPhotoDataUrl(compressed);
+        } else {
+          setPhotoDataUrl(rawUrl.slice(0, 180000));
+        }
+      };
+      img.onerror = () => {
+        onNotify('Format gambar tidak valid.', 'error');
+      };
+      img.src = rawUrl;
     };
     reader.readAsDataURL(file);
   };

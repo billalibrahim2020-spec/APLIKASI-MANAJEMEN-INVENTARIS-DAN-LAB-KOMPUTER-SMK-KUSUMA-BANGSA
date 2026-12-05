@@ -1,0 +1,1118 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile for authenticated Google Workspace / Google Accounts (PII isolated).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Petugas Lab", "Viewer"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Explicit administrator privilege document keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Admin-managed allowlist invitation allowing a verified Google email to join with an assigned role.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Petugas Lab", "Viewer"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "invitedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "email", "fullName", "role", "active", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Active verified school staff membership keyed by UID, linked to a StaffInvite.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Petugas Lab", "Viewer"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "inviteId", "createdAt", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global school configuration, lab capacities, statuses, names, categories, locations, and device types.",
+      "type": "object",
+      "properties": {
+        "schoolSettings": {
+          "type": "object"
+        },
+        "labCounts": {
+          "type": "object"
+        },
+        "labStatuses": {
+          "type": "object"
+        },
+        "labNames": {
+          "type": "object"
+        },
+        "categories": {
+          "type": "array"
+        },
+        "locations": {
+          "type": "array"
+        },
+        "labDeviceTypes": {
+          "type": "array"
+        },
+        "initialized": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schoolSettings",
+        "labCounts",
+        "labStatuses",
+        "labNames",
+        "categories",
+        "locations",
+        "labDeviceTypes",
+        "initialized",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LabDeviceUnit": {
+      "title": "LabDeviceUnit",
+      "description": "Single source of truth for computer and peripheral units inside Lab Komputer 1-5.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "unitNumber": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "deviceType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "labId": {
+          "type": "string",
+          "enum": ["lab1", "lab2", "lab3", "lab4", "lab5"]
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "specs": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "serialNumber": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Baik", "Rusak Ringan", "Rusak Berat", "Dalam Perbaikan", "Tidak Dapat Digunakan"]
+        },
+        "unitStatus": {
+          "type": "string",
+          "enum": ["Aktif", "Tidak Aktif", "Dipindahkan", "Dihapus dari inventaris"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "unitNumber",
+        "name",
+        "deviceType",
+        "labId",
+        "brand",
+        "model",
+        "specs",
+        "condition",
+        "unitStatus",
+        "notes",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InspectionSession": {
+      "title": "InspectionSession",
+      "description": "Daily inspection session record for a computer laboratory including PCs and extra devices.",
+      "type": "object",
+      "properties": {
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "dayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "semester": {
+          "type": "string",
+          "enum": ["Ganjil", "Genap"]
+        },
+        "labId": {
+          "type": "string",
+          "enum": ["lab1", "lab2", "lab3", "lab4", "lab5"]
+        },
+        "labName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "labShortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "pcCount": {
+          "type": "integer"
+        },
+        "officer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "generalNotes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Belum Diperiksa", "Sedang Diperiksa", "Selesai"]
+        },
+        "pcs": {
+          "type": "array"
+        },
+        "extraDevices": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionKey",
+        "date",
+        "dayName",
+        "semester",
+        "labId",
+        "labName",
+        "labShortName",
+        "pcCount",
+        "officer",
+        "generalNotes",
+        "status",
+        "pcs",
+        "extraDevices",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolInventoryItem": {
+      "title": "SchoolInventoryItem",
+      "description": "School-wide inventory asset record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "serialNumber": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "qty": {
+          "type": "integer"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "purchaseDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "fundingSource": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "purchasePrice": {
+          "type": "number"
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Baik", "Rusak Ringan", "Rusak Berat", "Dalam Perbaikan", "Tidak Dapat Digunakan"]
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "category",
+        "brand",
+        "model",
+        "qty",
+        "unit",
+        "purchaseDate",
+        "fundingSource",
+        "location",
+        "condition",
+        "notes",
+        "createdBy",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryLog": {
+      "title": "InventoryLog",
+      "description": "Lab computer procurement and addition log.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Unit PC Baru", "Perangkat Tambahan"]
+        },
+        "deviceType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "labId": {
+          "type": "string",
+          "enum": ["lab1", "lab2", "lab3", "lab4", "lab5"]
+        },
+        "labShortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "qty": {
+          "type": "integer"
+        },
+        "startIndex": {
+          "type": "integer"
+        },
+        "endIndex": {
+          "type": "integer"
+        },
+        "detailRange": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "specs": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "officer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "deviceType",
+        "labId",
+        "labShortName",
+        "qty",
+        "detailRange",
+        "date",
+        "specs",
+        "officer",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryChangeLog": {
+      "title": "InventoryChangeLog",
+      "description": "Condition and lifecycle audit log for school inventory items.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "action": {
+          "type": "string",
+          "enum": ["Tambah", "Edit", "Hapus", "Perubahan Kondisi", "Peminjaman", "Pengembalian"]
+        },
+        "previousCondition": {
+          "type": "string",
+          "enum": ["Baik", "Rusak Ringan", "Rusak Berat", "Dalam Perbaikan", "Tidak Dapat Digunakan"]
+        },
+        "newCondition": {
+          "type": "string",
+          "enum": ["Baik", "Rusak Ringan", "Rusak Berat", "Dalam Perbaikan", "Tidak Dapat Digunakan"]
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "officer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "changedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "itemId",
+        "itemCode",
+        "itemName",
+        "action",
+        "location",
+        "officer",
+        "notes",
+        "changedAt",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryQuantityChangeLog": {
+      "title": "InventoryQuantityChangeLog",
+      "description": "Audit ledger for every quantity increase, reduction, or inter-location mutation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetScope": {
+          "type": "string",
+          "enum": ["Lab Komputer", "Inventaris Sekolah"]
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "transactionType": {
+          "type": "string",
+          "enum": [
+            "Penyesuaian Langsung",
+            "Barang Masuk",
+            "Barang Keluar",
+            "Penambahan Barang",
+            "Pengurangan Barang",
+            "Mutasi Antar-Lokasi",
+            "Penghapusan Unit"
+          ]
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "targetLocation": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "previousQty": {
+          "type": "integer"
+        },
+        "deltaQty": {
+          "type": "integer"
+        },
+        "finalQty": {
+          "type": "integer"
+        },
+        "changeDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "officer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "targetScope",
+        "itemId",
+        "itemCode",
+        "itemName",
+        "transactionType",
+        "location",
+        "previousQty",
+        "deltaQty",
+        "finalQty",
+        "changeDate",
+        "reason",
+        "officer",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ItemLoan": {
+      "title": "ItemLoan",
+      "description": "School inventory item borrowing transaction record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "transactionNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "borrowerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "borrowerIdNo": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "borrowerRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "qty": {
+          "type": "integer"
+        },
+        "borrowDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "plannedReturnDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "actualReturnDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "conditionBefore": {
+          "type": "string",
+          "enum": ["Baik", "Rusak Ringan", "Rusak Berat", "Dalam Perbaikan", "Tidak Dapat Digunakan"]
+        },
+        "conditionAfter": {
+          "type": "string",
+          "enum": ["Baik", "Rusak Ringan", "Rusak Berat", "Dalam Perbaikan", "Tidak Dapat Digunakan"]
+        },
+        "damageNote": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "servedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "receivedBy": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "returnNotes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Menunggu Persetujuan",
+            "Dipinjam",
+            "Sudah Dikembalikan",
+            "Terlambat Dikembalikan",
+            "Dibatalkan"
+          ]
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "transactionNo",
+        "borrowerName",
+        "borrowerRole",
+        "itemId",
+        "itemCode",
+        "itemName",
+        "qty",
+        "borrowDate",
+        "plannedReturnDate",
+        "purpose",
+        "conditionBefore",
+        "servedBy",
+        "notes",
+        "status",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LabLoan": {
+      "title": "LabLoan",
+      "description": "Computer laboratory room reservation and borrowing record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookingNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "borrowerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "borrowerIdNo": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "borrowerRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "labId": {
+          "type": "string",
+          "enum": ["lab1", "lab2", "lab3", "lab4", "lab5"]
+        },
+        "labName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "useDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "startTime": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "endTime": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "participantCount": {
+          "type": "integer"
+        },
+        "subjectOrActivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "approvedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Sudah Dipesan", "Sedang Digunakan", "Selesai Digunakan", "Dibatalkan", "Ditolak"]
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "bookingNo",
+        "borrowerName",
+        "borrowerRole",
+        "labId",
+        "labName",
+        "useDate",
+        "startTime",
+        "endTime",
+        "participantCount",
+        "subjectOrActivity",
+        "purpose",
+        "approvedBy",
+        "notes",
+        "status",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/user_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "PII-isolated authenticated user profile."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Admin role grants keyed by UID."
+    },
+    "/staff_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Authorized Google email invitations managed by Admin."
+    },
+    "/staff_members/{userId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Verified staff RBAC membership documents keyed by UID."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Singleton global configuration document (app_config/main)."
+    },
+    "/lab_units/{unitId}": {
+      "schema": { "$ref": "#/entities/LabDeviceUnit" },
+      "description": "Computer and extra device units in computer labs."
+    },
+    "/inspection_sessions/{sessionKey}": {
+      "schema": { "$ref": "#/entities/InspectionSession" },
+      "description": "Laboratory inspection sessions."
+    },
+    "/school_inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/SchoolInventoryItem" },
+      "description": "School-wide inventory assets."
+    },
+    "/inventory_logs/{logId}": {
+      "schema": { "$ref": "#/entities/InventoryLog" },
+      "description": "Lab computer procurement logs."
+    },
+    "/inventory_history/{historyId}": {
+      "schema": { "$ref": "#/entities/InventoryChangeLog" },
+      "description": "School inventory lifecycle and condition logs."
+    },
+    "/quantity_change_logs/{qlogId}": {
+      "schema": { "$ref": "#/entities/InventoryQuantityChangeLog" },
+      "description": "Quantity mutation ledger for lab and school assets."
+    },
+    "/item_loans/{loanId}": {
+      "schema": { "$ref": "#/entities/ItemLoan" },
+      "description": "School inventory borrowing transactions."
+    },
+    "/lab_loans/{bookingId}": {
+      "schema": { "$ref": "#/entities/LabLoan" },
+      "description": "Computer lab borrowing and schedule bookings."
+    }
+  }
+}

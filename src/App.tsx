@@ -1,5 +1,6 @@
-import { ArrowLeft, Home, PlusCircle } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { ArrowLeft, CloudUpload, Home, PlusCircle } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackupView } from './components/BackupView';
 import { ConfirmModal, OfficerModal } from './components/ConfirmModal';
 import { DashboardView } from './components/DashboardView';
@@ -38,6 +39,24 @@ import {
   VIEW_META,
 } from './constants';
 import {
+  addStaffInvite,
+  CloudStaffAccess,
+  deleteStaffInvite,
+  resolveAndRegisterStaffAccess,
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeStaffInvites,
+  toggleStaffInvite,
+} from './firebase/authService';
+import { auth as firebaseAuth } from './firebase/config';
+import {
+  createEmptySyncTracker,
+  RemoteSyncTracker,
+  subscribeToCloudDatabase,
+  syncAppDataDiffToFirestore,
+  uploadFullDatabaseToFirestore,
+} from './firebase/firestoreSync';
+import {
   AppData,
   AppUserAccount,
   AssetCondition,
@@ -59,6 +78,7 @@ import {
   LabLoanStatus,
   SchoolInventoryItem,
   SchoolSettings,
+  StaffInviteRecord,
   ToastItem,
   UniversalPrintDocument,
   UserRole,
@@ -113,6 +133,29 @@ export default function App() {
   } | null>(null);
   const [qrModalItem, setQrModalItem] = useState<SchoolInventoryItem | null>(null);
 
+  // Firebase Auth & Real-time Firestore state
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [cloudAccess, setCloudAccess] = useState<CloudStaffAccess | null>(null);
+  const [pendingCloudEmail, setPendingCloudEmail] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [cloudConfigExists, setCloudConfigExists] = useState<boolean | null>(null);
+  const [cloudUploading, setCloudUploading] = useState(false);
+  const [staffInvites, setStaffInvites] = useState<StaffInviteRecord[]>([]);
+
+  const appDataRef = useRef<AppData>(appData);
+  appDataRef.current = appData;
+  const authRef = useRef<AuthSession | null>(auth);
+  authRef.current = auth;
+  const firebaseUserRef = useRef<User | null>(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+  const cloudAccessRef = useRef<CloudStaffAccess | null>(cloudAccess);
+  cloudAccessRef.current = cloudAccess;
+  const cloudConfigExistsRef = useRef<boolean | null>(cloudConfigExists);
+  cloudConfigExistsRef.current = cloudConfigExists;
+  const pendingOfficerOverrideRef = useRef<string | null>(null);
+  const syncTrackerRef = useRef<RemoteSyncTracker>(createEmptySyncTracker());
+
   const labs = useMemo(
     () => buildLabsWithCounts(appData.labCounts, appData.labStatuses, appData.labNames),
     [appData.labCounts, appData.labStatuses, appData.labNames]
@@ -129,17 +172,177 @@ export default function App() {
 
   const persistAppData = useCallback(
     (updater: (prev: AppData) => AppData) => {
-      setAppData((prev) => {
-        const next = updater(prev);
-        const ok = saveDatabase(next);
-        if (!ok) {
-          notify('Gagal menyimpan ke penyimpanan browser. Memori mungkin penuh.', 'error');
-        }
-        return next;
-      });
+      if (authRef.current?.role === 'Viewer') {
+        notify('Akun dengan hak akses Viewer hanya dapat melihat data.', 'error');
+        return;
+      }
+      const prev = appDataRef.current;
+      const next = updater(prev);
+      appDataRef.current = next;
+      setAppData(next);
+      const ok = saveDatabase(next);
+      if (!ok) {
+        notify('Gagal menyimpan ke penyimpanan browser. Memori mungkin penuh.', 'error');
+      }
+
+      const activeCloudUser = firebaseUserRef.current;
+      const activeAccess = cloudAccessRef.current;
+      if (activeCloudUser && activeAccess?.authorized) {
+        void syncAppDataDiffToFirestore(
+          prev,
+          next,
+          activeCloudUser.uid,
+          syncTrackerRef.current
+        ).catch((err) => {
+          console.error('Sinkronisasi Firestore gagal:', err);
+          notify('Perubahan tersimpan lokal, namun gagal sinkron ke cloud.', 'error');
+        });
+      }
     },
     [notify]
   );
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setCloudAccess(null);
+        setPendingCloudEmail(null);
+        setCloudConfigExists(null);
+        setStaffInvites([]);
+        syncTrackerRef.current = createEmptySyncTracker();
+        setAuth((prev) => {
+          if (prev?.isCloudAuth) {
+            clearAuth();
+            return null;
+          }
+          return prev;
+        });
+        setFirebaseReady(true);
+        return;
+      }
+
+      try {
+        const access = await resolveAndRegisterStaffAccess(user);
+        setCloudAccess(access);
+        if (access.authorized) {
+          setPendingCloudEmail(null);
+          const resolvedOfficer =
+            pendingOfficerOverrideRef.current ||
+            (authRef.current?.isCloudAuth ? authRef.current.officerName : undefined) ||
+            access.displayName;
+          pendingOfficerOverrideRef.current = null;
+          const session: AuthSession = {
+            loggedIn: true,
+            username: access.email,
+            officerName: resolvedOfficer,
+            role: access.role,
+            loginTime: new Date().toISOString(),
+            uid: access.uid,
+            email: access.email,
+            isCloudAuth: true,
+          };
+          saveAuth(session);
+          setAuth(session);
+        } else {
+          setPendingCloudEmail(access.email || user.email || 'Akun Google');
+          setAuth((prev) => {
+            if (prev?.isCloudAuth) {
+              clearAuth();
+              return null;
+            }
+            return prev;
+          });
+        }
+      } catch (err) {
+        console.error('Gagal memverifikasi akses Google Firebase:', err);
+        setCloudAccess(null);
+      } finally {
+        setFirebaseReady(true);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Real-time Firestore database listeners (active only when auth is ready & authorized)
+  useEffect(() => {
+    if (!firebaseReady || !firebaseUser || !cloudAccess?.authorized) return;
+
+    const applyRemoteUpdate = (mutator: (prev: AppData) => AppData) => {
+      setAppData((prev) => {
+        const next = mutator(prev);
+        appDataRef.current = next;
+        saveDatabase(next);
+        return next;
+      });
+    };
+
+    const unsubscribe = subscribeToCloudDatabase(firebaseUser.uid, syncTrackerRef.current, {
+      onConfigSnapshot: (exists, partial) => {
+        setCloudConfigExists(exists);
+        cloudConfigExistsRef.current = exists;
+        if (exists && partial) {
+          applyRemoteUpdate((prev) => ({
+            ...prev,
+            ...partial,
+          }));
+        }
+      },
+      onLabUnitsSnapshot: (units) => {
+        if (!cloudConfigExistsRef.current && units.length === 0) return;
+        applyRemoteUpdate((prev) => ({
+          ...prev,
+          labUnits: units,
+          labCounts:
+            units.length > 0 ? computeLabCountsFromUnits(units, prev.labCounts) : prev.labCounts,
+        }));
+      },
+      onSessionsSnapshot: (sessions) => {
+        if (!cloudConfigExistsRef.current && Object.keys(sessions).length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, sessions }));
+      },
+      onSchoolInventorySnapshot: (schoolInventory) => {
+        if (!cloudConfigExistsRef.current && schoolInventory.length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, schoolInventory }));
+      },
+      onInventoryLogsSnapshot: (inventoryLogs) => {
+        if (!cloudConfigExistsRef.current && inventoryLogs.length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, inventoryLogs }));
+      },
+      onInventoryHistorySnapshot: (inventoryHistory) => {
+        if (!cloudConfigExistsRef.current && inventoryHistory.length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, inventoryHistory }));
+      },
+      onQuantityChangeLogsSnapshot: (quantityChangeLogs) => {
+        if (!cloudConfigExistsRef.current && quantityChangeLogs.length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, quantityChangeLogs }));
+      },
+      onItemLoansSnapshot: (itemLoans) => {
+        if (!cloudConfigExistsRef.current && itemLoans.length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, itemLoans }));
+      },
+      onLabLoansSnapshot: (labLoans) => {
+        if (!cloudConfigExistsRef.current && labLoans.length === 0) return;
+        applyRemoteUpdate((prev) => ({ ...prev, labLoans }));
+      },
+      onSyncReady: () => {
+        // Real-time snapshots ready
+      },
+    });
+
+    return unsubscribe;
+  }, [firebaseReady, firebaseUser, cloudAccess]);
+
+  // Admin listener for staff_invites
+  useEffect(() => {
+    if (!firebaseReady || !firebaseUser || !cloudAccess?.authorized || cloudAccess.role !== 'Admin') {
+      return;
+    }
+    return subscribeStaffInvites((list) => {
+      setStaffInvites(list);
+    });
+  }, [firebaseReady, firebaseUser, cloudAccess]);
 
   // Handle ?qr=<CODE> deep link lookup after login
   useEffect(() => {
@@ -184,6 +387,52 @@ export default function App() {
     setPrintJob({ kind: 'universal', doc });
   }, []);
 
+  const handleGoogleLogin = async (officerNameOverride?: string) => {
+    setGoogleLoading(true);
+    pendingOfficerOverrideRef.current = officerNameOverride || null;
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      pendingOfficerOverrideRef.current = null;
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user')) {
+        notify('Login Google gagal atau dibatalkan.', 'error');
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSignOutCloud = async () => {
+    try {
+      await signOutFirebase();
+      setPendingCloudEmail(null);
+      clearAuth();
+      setAuth(null);
+    } catch {
+      notify('Gagal keluar dari akun Google.', 'error');
+    }
+  };
+
+  const handleUploadLocalToCloud = async () => {
+    if (!firebaseUser || !cloudAccess?.authorized) return;
+    setCloudUploading(true);
+    try {
+      await uploadFullDatabaseToFirestore(
+        appDataRef.current,
+        firebaseUser.uid,
+        syncTrackerRef.current
+      );
+      setCloudConfigExists(true);
+      notify('Data awal & inventaris lokal berhasil disinkronkan ke Firebase!', 'success');
+    } catch (err) {
+      console.error('Upload cloud gagal:', err);
+      notify('Gagal menyinkronkan data ke Firebase.', 'error');
+    } finally {
+      setCloudUploading(false);
+    }
+  };
+
   const handleLoginSuccess = (username: string, officerName: string, role: UserRole) => {
     const session: AuthSession = {
       loggedIn: true,
@@ -191,10 +440,11 @@ export default function App() {
       officerName,
       role,
       loginTime: new Date().toISOString(),
+      isCloudAuth: false,
     };
     saveAuth(session);
     setAuth(session);
-    notify(`Selamat datang, ${officerName}!`, 'success');
+    notify(`Selamat datang, ${officerName} (Mode Lokal)!`, 'success');
   };
 
   const handleUpdateOfficer = (newName: string) => {
@@ -210,15 +460,20 @@ export default function App() {
       isOpen: true,
       title: 'Keluar dari Sistem?',
       subtitle: 'Sesi Autentikasi',
-      message:
-        'Seluruh data inventaris, pemeriksaan, dan peminjaman tersimpan aman di penyimpanan lokal. Anda perlu login kembali untuk masuk.',
+      message: auth?.isCloudAuth
+        ? 'Anda akan keluar dari akun Google dan menghentikan sinkronisasi cloud di perangkat ini. Seluruh data di Firebase tetap tersimpan aman.'
+        : 'Seluruh data inventaris, pemeriksaan, dan peminjaman tersimpan aman di penyimpanan lokal. Anda perlu login kembali untuk masuk.',
       confirmText: 'Ya, Keluar',
       isDanger: true,
       onConfirm: () => {
+        const wasCloud = Boolean(auth?.isCloudAuth || firebaseUser);
         clearAuth();
         setAuth(null);
         setViewHistory([]);
         setActiveView('dashboard');
+        if (wasCloud) {
+          void signOutFirebase();
+        }
       },
     });
   };
@@ -2010,6 +2265,11 @@ export default function App() {
         <LoginView
           schoolName={appData.schoolSettings.schoolName}
           userAccounts={appData.userAccounts}
+          firebaseReady={firebaseReady}
+          googleLoading={googleLoading}
+          pendingCloudEmail={pendingCloudEmail}
+          onGoogleLogin={handleGoogleLogin}
+          onSignOutCloud={handleSignOutCloud}
           onLoginSuccess={handleLoginSuccess}
         />
       </>
@@ -2134,6 +2394,28 @@ export default function App() {
           )}
 
           <div className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+            {auth.isCloudAuth && cloudConfigExists === false && (
+              <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-blue-950">
+                    Akun Firebase Terhubung · Sinkronkan Data Awal ke Cloud
+                  </p>
+                  <p className="text-xs text-blue-800 mt-0.5">
+                    Database cloud masih kosong. Unggah data inventaris awal agar langsung terbaca
+                    secara real-time di perangkat lain.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={cloudUploading}
+                  onClick={() => void handleUploadLocalToCloud()}
+                  className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                >
+                  <CloudUpload className="w-4 h-4" />
+                  <span>{cloudUploading ? 'Mengunggah...' : 'Sinkronkan ke Cloud'}</span>
+                </button>
+              </div>
+            )}
             {activeView === 'dashboard' && (
               <DashboardView
                 appData={appData}
@@ -2389,6 +2671,27 @@ export default function App() {
             {activeView === 'settings-app' && (
               <SettingsAppView
                 appData={appData}
+                isCloudAdmin={Boolean(cloudAccess?.authorized && cloudAccess.role === 'Admin')}
+                staffInvites={staffInvites}
+                onAddStaffInvite={async (email, fullName, role) => {
+                  if (!firebaseUser) return;
+                  await addStaffInvite({
+                    email,
+                    fullName,
+                    role,
+                    adminUid: firebaseUser.uid,
+                  });
+                  notify(`Email Google "${email}" berhasil diotorisasi (${role}).`, 'success');
+                }}
+                onToggleStaffInvite={async (inviteId, nextActive) => {
+                  if (!firebaseUser) return;
+                  await toggleStaffInvite(inviteId, nextActive, firebaseUser.uid);
+                  notify('Status akses email Google diperbarui.', 'info');
+                }}
+                onDeleteStaffInvite={async (inviteId) => {
+                  await deleteStaffInvite(inviteId);
+                  notify('Undangan email Google dihapus.', 'info');
+                }}
                 onUpdateSchoolSettings={handleUpdateSchoolSettings}
                 onAddUser={handleAddUser}
                 onToggleUser={handleToggleUser}

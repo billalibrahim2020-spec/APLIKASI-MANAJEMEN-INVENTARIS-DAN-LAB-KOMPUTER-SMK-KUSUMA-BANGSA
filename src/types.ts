@@ -340,12 +340,24 @@ export interface AppData {
   userAccounts: AppUserAccount[];
 }
 
+export interface StaffInviteRecord {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  active: boolean;
+  invitedBy: string;
+}
+
 export interface AuthSession {
   loggedIn: boolean;
   username: string;
   officerName: string;
   role: UserRole;
   loginTime: string;
+  uid?: string;
+  email?: string;
+  isCloudAuth?: boolean;
 }
 
 export interface ToastItem {
