@@ -282,6 +282,10 @@
           "type": "string",
           "enum": ["Aktif", "Tidak Aktif", "Dipindahkan", "Dihapus dari inventaris"]
         },
+        "purchaseDate": {
+          "type": "string",
+          "maxLength": 40
+        },
         "notes": {
           "type": "string",
           "maxLength": 1500
@@ -487,6 +491,9 @@
         "notes": {
           "type": "string",
           "maxLength": 1500
+        },
+        "archived": {
+          "type": "boolean"
         },
         "createdBy": {
           "type": "string",

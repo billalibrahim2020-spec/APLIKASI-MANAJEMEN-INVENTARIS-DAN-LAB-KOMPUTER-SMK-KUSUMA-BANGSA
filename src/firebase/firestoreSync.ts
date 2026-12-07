@@ -213,6 +213,7 @@ function sanitizeLabUnit(unit: LabDeviceUnit, uid: string): Record<string, unkno
     serialNumber: unit.serialNumber ? clampStr(unit.serialNumber, 200) : undefined,
     condition: unit.condition || 'Baik',
     unitStatus: unit.unitStatus || 'Aktif',
+    purchaseDate: unit.purchaseDate ? clampStr(unit.purchaseDate, 40) : undefined,
     notes: clampStr(unit.notes, 1500),
     updatedBy: toSafeId(uid),
   });
@@ -287,6 +288,7 @@ function sanitizeSchoolItem(item: SchoolInventoryItem, uid: string): Record<stri
     condition: item.condition || 'Baik',
     photoDataUrl: safePhoto,
     notes: clampStr(item.notes, 1500),
+    archived: typeof item.archived === 'boolean' ? item.archived : undefined,
     createdBy: clampNonEmpty(item.createdBy, 'Petugas Labkom', 200),
     updatedBy: toSafeId(uid),
   });
@@ -1066,7 +1068,7 @@ export function subscribeToCloudDatabase(
   // 2. lab_units
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'lab_units'), limit(500)),
+      query(collection(db, 'lab_units'), limit(2500)),
       { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
@@ -1085,6 +1087,7 @@ export function subscribeToCloudDatabase(
             ...(raw.serialNumber ? { serialNumber: String(raw.serialNumber) } : {}),
             condition: raw.condition,
             unitStatus: raw.unitStatus || 'Aktif',
+            ...(raw.purchaseDate ? { purchaseDate: String(raw.purchaseDate) } : {}),
             notes: String(raw.notes || ''),
             createdAt: toIsoString(raw.createdAt),
             updatedAt: toIsoString(raw.updatedAt),
@@ -1142,7 +1145,7 @@ export function subscribeToCloudDatabase(
   // 4. school_inventory
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'school_inventory'), limit(500)),
+      query(collection(db, 'school_inventory'), limit(1500)),
       { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
@@ -1165,6 +1168,7 @@ export function subscribeToCloudDatabase(
             condition: raw.condition,
             ...(raw.photoDataUrl ? { photoDataUrl: String(raw.photoDataUrl) } : {}),
             notes: String(raw.notes || ''),
+            ...(typeof raw.archived === 'boolean' ? { archived: raw.archived } : {}),
             createdAt: toIsoString(raw.createdAt),
             updatedAt: toIsoString(raw.updatedAt),
             createdBy: String(raw.createdBy || ''),

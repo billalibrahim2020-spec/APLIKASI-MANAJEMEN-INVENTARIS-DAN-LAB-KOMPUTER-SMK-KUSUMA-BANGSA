@@ -1,13 +1,15 @@
 import { RefreshCw, Search } from 'lucide-react';
 import { FormEvent, useMemo, useState } from 'react';
 import { ASSET_CONDITIONS } from '../constants';
-import { AppData, AssetCondition, UniversalPrintDocument } from '../types';
+import { AppData, AssetCondition, LabConfig, UniversalPrintDocument } from '../types';
 import { formatIndoDateFull, getTodayISO } from '../utils/dateUtils';
+import { buildUnifiedSchoolInventory } from '../utils/inventoryIntegration';
 import { exportGenericExcel } from '../utils/labDataUtils';
 import { ReportActionBar } from './ReportActionBar';
 
 interface ItemConditionsViewProps {
   appData: AppData;
+  labs: LabConfig[];
   activeOfficer: string;
   onUpdateCondition: (payload: {
     itemId: string;
@@ -31,15 +33,26 @@ const BADGE_CLASS: Record<AssetCondition, string> = {
 
 export function ItemConditionsView({
   appData,
+  labs,
   activeOfficer,
   onUpdateCondition,
   onOpenPreview,
   onDirectPrint,
   onNotify,
 }: ItemConditionsViewProps) {
-  const [selectedItemId, setSelectedItemId] = useState<string>(
-    appData.schoolInventory[0]?.id || ''
+  const unifiedItems = useMemo(
+    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: false }),
+    [appData, labs]
   );
+
+  const [selectedItemId, setSelectedItemId] = useState<string>('');
+  const resolvedSelectedId = useMemo(() => {
+    if (selectedItemId && unifiedItems.some((i) => i.id === selectedItemId)) {
+      return selectedItemId;
+    }
+    return unifiedItems[0]?.id || '';
+  }, [selectedItemId, unifiedItems]);
+
   const [newCondition, setNewCondition] = useState<AssetCondition>('Baik');
   const [officer, setOfficer] = useState(activeOfficer);
   const [notes, setNotes] = useState('');
@@ -49,6 +62,12 @@ export function ItemConditionsView({
   const [filterCond, setFilterCond] = useState('all');
   const [search, setSearch] = useState('');
 
+  const locationOptions = useMemo(() => {
+    const set = new Set<string>(appData.locations);
+    labs.forEach((l) => set.add(l.shortName));
+    return Array.from(set);
+  }, [appData.locations, labs]);
+
   const summary = useMemo(() => {
     const map: Record<AssetCondition, number> = {
       Baik: 0,
@@ -57,28 +76,30 @@ export function ItemConditionsView({
       'Dalam Perbaikan': 0,
       'Tidak Dapat Digunakan': 0,
     };
-    appData.schoolInventory.forEach((item) => {
+    unifiedItems.forEach((item) => {
       map[item.condition] = (map[item.condition] || 0) + item.qty;
     });
     return map;
-  }, [appData.schoolInventory]);
+  }, [unifiedItems]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return appData.schoolInventory.filter((item) => {
+    return unifiedItems.filter((item) => {
       if (filterLoc !== 'all' && item.location !== filterLoc) return false;
       if (filterCond !== 'all' && item.condition !== filterCond) return false;
       if (q) {
         if (
           !item.name.toLowerCase().includes(q) &&
-          !item.code.toLowerCase().includes(q)
+          !item.code.toLowerCase().includes(q) &&
+          !item.location.toLowerCase().includes(q) &&
+          !item.sourceType.toLowerCase().includes(q)
         ) {
           return false;
         }
       }
       return true;
     });
-  }, [appData.schoolInventory, filterCond, filterLoc, search]);
+  }, [unifiedItems, filterCond, filterLoc, search]);
 
   const conditionHistory = useMemo(() => {
     return appData.inventoryHistory
@@ -89,12 +110,12 @@ export function ItemConditionsView({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedItemId) {
+    if (!resolvedSelectedId) {
       onNotify('Pilih barang yang ingin diperbarui kondisinya terlebih dahulu.', 'error');
       return;
     }
     onUpdateCondition({
-      itemId: selectedItemId,
+      itemId: resolvedSelectedId,
       newCondition,
       officer: officer.trim() || activeOfficer,
       notes: notes.trim() || 'Pembaruan kondisi berkala',
@@ -107,6 +128,7 @@ export function ItemConditionsView({
     const columns = [
       'No',
       'Nama Barang',
+      'Sumber Barang',
       'Lokasi',
       'Kondisi',
       'Tanggal Pemeriksaan',
@@ -115,6 +137,7 @@ export function ItemConditionsView({
     const rows = filteredItems.map((item, idx) => [
       idx + 1,
       `${item.name} (${item.code})`,
+      item.sourceType,
       item.location,
       item.condition,
       formatIndoDateFull(item.updatedAt.slice(0, 10)),
@@ -122,7 +145,7 @@ export function ItemConditionsView({
     ]);
     return {
       title: 'LAPORAN DATA KONDISI BARANG',
-      subtitle: 'Status Kondisi Terkini Aset & Inventaris Sekolah',
+      subtitle: 'Status Kondisi Terkini Aset Sekolah & Laboratorium Komputer',
       orientation: 'portrait',
       periodLabel:
         [filterLoc !== 'all' ? filterLoc : '', filterCond !== 'all' ? filterCond : '']
@@ -196,9 +219,9 @@ export function ItemConditionsView({
           </h4>
         </div>
 
-        {appData.schoolInventory.length === 0 ? (
+        {unifiedItems.length === 0 ? (
           <p className="text-xs text-slate-500 py-2">
-            Belum ada data barang di menu Inventaris Sekolah. Tambahkan barang terlebih dahulu.
+            Belum ada data barang di menu Inventaris Sekolah atau Laboratorium Komputer.
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -207,13 +230,13 @@ export function ItemConditionsView({
                 Pilih Barang
               </label>
               <select
-                value={selectedItemId}
+                value={resolvedSelectedId}
                 onChange={(e) => setSelectedItemId(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50"
               >
-                {appData.schoolInventory.map((item) => (
+                {unifiedItems.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.code} — {item.name} ({item.condition})
+                    {item.code} — {item.name} [{item.sourceType} · {item.location}] ({item.condition})
                   </option>
                 ))}
               </select>
@@ -300,7 +323,7 @@ export function ItemConditionsView({
               className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs bg-slate-50"
             >
               <option value="all">Semua Lokasi</option>
-              {appData.locations.map((l) => (
+              {locationOptions.map((l) => (
                 <option key={l} value={l}>
                   {l}
                 </option>
@@ -327,6 +350,7 @@ export function ItemConditionsView({
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
                 <th className="py-3 px-4">No</th>
                 <th className="py-3 px-4">Nama Barang</th>
+                <th className="py-3 px-4">Sumber Barang</th>
                 <th className="py-3 px-4">Lokasi</th>
                 <th className="py-3 px-4">Kondisi</th>
                 <th className="py-3 px-4">Tanggal Pemeriksaan</th>
@@ -336,7 +360,7 @@ export function ItemConditionsView({
             <tbody className="divide-y divide-slate-100">
               {filteredItems.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-400">
+                  <td colSpan={7} className="py-8 text-center text-slate-400">
                     Tidak ada data kondisi barang yang sesuai filter.
                   </td>
                 </tr>
@@ -347,6 +371,17 @@ export function ItemConditionsView({
                     <td className="py-3 px-4 font-semibold text-slate-900">
                       {item.name}{' '}
                       <span className="font-mono text-[11px] text-slate-500">({item.code})</span>
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                          item.isLabSynced
+                            ? 'bg-indigo-50 text-indigo-800'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {item.sourceType}
+                      </span>
                     </td>
                     <td className="py-3 px-4">{item.location}</td>
                     <td className="py-3 px-4">

@@ -3,6 +3,10 @@ import { useMemo, useState } from 'react';
 import { ASSET_CONDITIONS, ITEM_LOAN_STATUSES, LAB_LOAN_STATUSES } from '../constants';
 import { AppData, LabConfig, UniversalPrintDocument } from '../types';
 import { formatIndoDateFull, getTodayISO } from '../utils/dateUtils';
+import {
+  buildUnifiedSchoolInventory,
+  getConditionBreakdown,
+} from '../utils/inventoryIntegration';
 import { exportGenericExcel, getTotalSystemPCs } from '../utils/labDataUtils';
 import { ReportActionBar } from './ReportActionBar';
 
@@ -34,18 +38,46 @@ export function DedicatedReportsView({
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
+  const unifiedInventory = useMemo(
+    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: false }),
+    [appData, labs]
+  );
+
+  const locationOptions = useMemo(() => {
+    const set = new Set<string>(appData.locations);
+    labs.forEach((l) => set.add(l.shortName));
+    return Array.from(set);
+  }, [appData.locations, labs]);
+
   const filteredInventory = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return appData.schoolInventory.filter((i) => {
+    return unifiedInventory.filter((i) => {
       if (filterCategory !== 'all' && i.category !== filterCategory) return false;
-      if (filterLocation !== 'all' && i.location !== filterLocation) return false;
+      if (filterLocation === 'source:school' && i.isLabSynced) return false;
+      else if (filterLocation === 'source:lab' && !i.isLabSynced) return false;
+      else if (
+        filterLocation !== 'all' &&
+        filterLocation !== 'source:school' &&
+        filterLocation !== 'source:lab' &&
+        i.location !== filterLocation
+      ) {
+        return false;
+      }
       if (filterCondition !== 'all' && i.condition !== filterCondition) return false;
       if (dateFrom && i.purchaseDate < dateFrom) return false;
       if (dateTo && i.purchaseDate > dateTo) return false;
-      if (q && !i.name.toLowerCase().includes(q) && !i.code.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !i.name.toLowerCase().includes(q) &&
+        !i.code.toLowerCase().includes(q) &&
+        !i.location.toLowerCase().includes(q) &&
+        !i.sourceType.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [appData.schoolInventory, dateFrom, dateTo, filterCategory, filterCondition, filterLocation, search]);
+  }, [unifiedInventory, dateFrom, dateTo, filterCategory, filterCondition, filterLocation, search]);
 
   const filteredItemLoans = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -89,41 +121,65 @@ export function DedicatedReportsView({
       dateFrom || dateTo ? `${dateFrom || '...'} s/d ${dateTo || '...'}` : 'Semua Periode';
 
     if (mode === 'report-inventory') {
+      const totalUnits = filteredInventory.reduce((s, i) => s + i.qty, 0);
+      const totalGood = filteredInventory.reduce(
+        (s, i) => s + getConditionBreakdown(i).baik,
+        0
+      );
+      const totalDamaged = filteredInventory.reduce(
+        (s, i) => s + getConditionBreakdown(i).rusakRingan + getConditionBreakdown(i).rusakBerat,
+        0
+      );
+      const totalGeneral = filteredInventory
+        .filter((i) => !i.isLabSynced)
+        .reduce((s, i) => s + i.qty, 0);
+      const totalLab = filteredInventory
+        .filter((i) => i.isLabSynced)
+        .reduce((s, i) => s + i.qty, 0);
+
       return {
         title: 'LAPORAN INVENTARIS SEKOLAH & LAB KOMPUTER',
-        subtitle: `Rekapitulasi Aset Terdaftar · Total Komputer Lab: ${getTotalSystemPCs(labs)} PC`,
+        subtitle: `Rekapitulasi Terpadu Aset Sekolah & Lab Komputer · Total Komputer Lab: ${getTotalSystemPCs(labs)} PC`,
         orientation: 'landscape',
         periodLabel,
         columns: [
           'No',
           'Kode Inventaris',
           'Nama Barang',
+          'Sumber Barang',
           'Kategori',
           'Merek/Tipe',
           'Jumlah',
+          'Baik',
+          'Rusak Ringan',
+          'Rusak Berat',
           'Lokasi',
           'Kondisi',
           'Keterangan',
         ],
-        rows: filteredInventory.map((i, idx) => [
-          idx + 1,
-          i.code,
-          i.name,
-          i.category,
-          `${i.brand} ${i.model !== '-' ? i.model : ''}`.trim(),
-          `${i.qty} ${i.unit}`,
-          i.location,
-          i.condition,
-          i.notes || '-',
-        ]),
+        rows: filteredInventory.map((i, idx) => {
+          const br = getConditionBreakdown(i);
+          return [
+            idx + 1,
+            i.code,
+            i.name,
+            i.sourceType,
+            i.category,
+            `${i.brand} ${i.model !== '-' ? i.model : ''}`.trim(),
+            `${i.qty} ${i.unit}`,
+            br.baik,
+            br.rusakRingan,
+            br.rusakBerat,
+            i.location,
+            i.condition,
+            i.notes || '-',
+          ];
+        }),
         summaryPairs: [
-          { label: 'Jenis Aset Sekolah', value: filteredInventory.length },
-          {
-            label: 'Total Unit Aset',
-            value: filteredInventory.reduce((s, i) => s + i.qty, 0),
-          },
-          { label: 'Total Lab Komputer', value: `${labs.length} Lab` },
-          { label: 'Total PC Labkom', value: `${getTotalSystemPCs(labs)} PC` },
+          { label: 'Data Aset Terpadu', value: filteredInventory.length },
+          { label: 'Total Unit Aset', value: totalUnits },
+          { label: 'Umum / Labkom', value: `${totalGeneral} / ${totalLab}` },
+          { label: 'Baik / Rusak', value: `${totalGood} / ${totalDamaged}` },
         ],
         officerName: activeOfficer,
       };
@@ -285,12 +341,18 @@ export function DedicatedReportsView({
               onChange={(e) => setFilterLocation(e.target.value)}
               className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
             >
-              <option value="all">Semua Lokasi</option>
-              {appData.locations.map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
+              <option value="all">Semua Sumber &amp; Lokasi</option>
+              <optgroup label="Filter Sumber Barang">
+                <option value="source:school">Inventaris Umum Sekolah</option>
+                <option value="source:lab">Laboratorium Komputer (Semua Lab 1–5)</option>
+              </optgroup>
+              <optgroup label="Filter Lokasi Ruangan">
+                {locationOptions.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </optgroup>
             </select>
             <select
               value={filterCondition}

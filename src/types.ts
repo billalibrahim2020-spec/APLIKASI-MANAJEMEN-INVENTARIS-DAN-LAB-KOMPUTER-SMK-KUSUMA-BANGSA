@@ -202,9 +202,22 @@ export interface SchoolInventoryItem {
   condition: AssetCondition;
   photoDataUrl?: string;
   notes: string;
+  archived?: boolean;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
+}
+
+export type InventorySourceType = 'Laboratorium Komputer' | 'Inventaris Umum Sekolah';
+
+export interface UnifiedSchoolInventoryItem extends SchoolInventoryItem {
+  sourceType: InventorySourceType;
+  isLabSynced: boolean;
+  labId?: LabId;
+  deviceType?: string;
+  unitStatus?: LabDeviceStatus;
+  isArchived?: boolean;
+  specs?: string;
 }
 
 export interface LabDeviceUnit {
@@ -220,6 +233,7 @@ export interface LabDeviceUnit {
   serialNumber?: string;
   condition: AssetCondition;
   unitStatus?: LabDeviceStatus;
+  purchaseDate?: string;
   notes: string;
   createdAt: string;
   updatedAt: string;

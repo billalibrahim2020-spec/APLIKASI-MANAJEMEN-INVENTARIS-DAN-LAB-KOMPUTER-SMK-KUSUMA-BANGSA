@@ -30,6 +30,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { ASSET_CONDITIONS, COMPONENTS, ITEM_LOAN_STATUSES } from '../constants';
 import { AppData, LabConfig, LabId, UniversalPrintDocument, ViewId } from '../types';
 import { detectSemester, formatIndoDateFull, getNextWorkdayInfo, getTodayISO } from '../utils/dateUtils';
+import { buildUnifiedSchoolInventory } from '../utils/inventoryIntegration';
 import { exportGenericExcel, getLatestSessionForLab, getTotalSystemPCs } from '../utils/labDataUtils';
 import { ReportActionBar } from './ReportActionBar';
 
@@ -76,21 +77,31 @@ export function DashboardView({
   const grandTotalPC = getTotalSystemPCs(labs);
   const grandTotalComp = grandTotalPC * 7;
 
+  const unifiedInventory = useMemo(
+    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: false }),
+    [appData, labs]
+  );
+
   const stats = useMemo(() => {
-    // School Inventory totals
-    const totalSchoolUnits = appData.schoolInventory.reduce((s, i) => s + (Number(i.qty) || 0), 0);
+    // Unified School Inventory totals (without double-counting lab units)
+    let totalSchoolUnits = 0;
+    let generalUnits = 0;
+    let labAssetUnits = 0;
     let schoolGood = 0;
     let schoolBroken = 0;
     let schoolRepair = 0;
 
-    appData.schoolInventory.forEach((item) => {
+    unifiedInventory.forEach((item) => {
       const q = Number(item.qty) || 0;
+      totalSchoolUnits += q;
+      if (item.isLabSynced) labAssetUnits += q;
+      else generalUnits += q;
       if (item.condition === 'Baik') schoolGood += q;
       else if (item.condition === 'Dalam Perbaikan') schoolRepair += q;
       else schoolBroken += q;
     });
 
-    // Latest lab inspection stats
+    // Latest lab inspection component stats
     let labGood = 0;
     let labBroken = 0;
     let labRepair = 0;
@@ -131,19 +142,23 @@ export function DashboardView({
 
     return {
       totalSchoolUnits,
-      totalSchoolTypes: appData.schoolInventory.length,
-      totalGood: schoolGood + labGood,
+      totalSchoolTypes: unifiedInventory.length,
+      generalUnits,
+      labAssetUnits,
+      totalGood: schoolGood,
       schoolGood,
       labGood,
-      totalBroken: schoolBroken + labBroken,
-      totalRepair: schoolRepair + labRepair,
+      totalBroken: schoolBroken,
+      labBroken,
+      totalRepair: schoolRepair,
+      labRepair,
       borrowedQty,
       activeItemLoansCount: activeItemLoans.length,
       totalLabLoans,
       labsInUseCount,
       labsAvailableCount,
     };
-  }, [appData.itemLoans, appData.labLoans, appData.schoolInventory, appData.sessions, labs, todayISO]);
+  }, [appData.itemLoans, appData.labLoans, appData.sessions, labs, todayISO, unifiedInventory]);
 
   // Frequent Lab Issues
   const frequentIssues = useMemo(() => {
@@ -169,10 +184,10 @@ export function DashboardView({
   useEffect(() => {
     const instances: Chart[] = [];
 
-    // 1. Kondisi Barang (School Inventory)
+    // 1. Kondisi Barang (Unified School Inventory)
     if (condCanvasRef.current) {
       const condData = ASSET_CONDITIONS.map((c) =>
-        appData.schoolInventory
+        unifiedInventory
           .filter((i) => i.condition === c)
           .reduce((s, i) => s + i.qty, 0)
       );
@@ -206,7 +221,7 @@ export function DashboardView({
     // 2. Inventaris Berdasarkan Kategori
     if (catCanvasRef.current) {
       const catTotals: Record<string, number> = {};
-      appData.schoolInventory.forEach((i) => {
+      unifiedInventory.forEach((i) => {
         catTotals[i.category] = (catTotals[i.category] || 0) + i.qty;
       });
       const entries = Object.entries(catTotals)
@@ -242,7 +257,7 @@ export function DashboardView({
     // 3. Barang Berdasarkan Lokasi
     if (locCanvasRef.current) {
       const locTotals: Record<string, number> = {};
-      appData.schoolInventory.forEach((i) => {
+      unifiedInventory.forEach((i) => {
         locTotals[i.location] = (locTotals[i.location] || 0) + i.qty;
       });
       const entries = Object.entries(locTotals)
@@ -346,16 +361,36 @@ export function DashboardView({
     return () => {
       instances.forEach((c) => c.destroy());
     };
-  }, [appData.itemLoans, appData.labLoans, appData.schoolInventory, labs]);
+  }, [appData.itemLoans, appData.labLoans, labs, unifiedInventory]);
 
   const buildDashboardPrintDoc = (): UniversalPrintDocument => {
     const columns = ['No', 'Indikator Statistik', 'Nilai', 'Keterangan'];
     const rows: (string | number)[][] = [
-      [1, 'Total Inventaris Sekolah', `${stats.totalSchoolUnits} Unit`, `${stats.totalSchoolTypes} Jenis Barang`],
+      [
+        1,
+        'Total Inventaris Sekolah (Terpadu)',
+        `${stats.totalSchoolUnits} Unit`,
+        `Umum Sekolah: ${stats.generalUnits} · Labkom: ${stats.labAssetUnits}`,
+      ],
       [2, 'Total Inventaris Lab Komputer', `${grandTotalPC} Unit PC`, `${grandTotalComp} Total Komponen`],
-      [3, 'Total Barang Kondisi Baik', stats.totalGood, `Sekolah: ${stats.schoolGood} · Labkom: ${stats.labGood}`],
-      [4, 'Total Barang Rusak', stats.totalBroken, 'Perlu tindak lanjut / penggantian'],
-      [5, 'Total Barang Dalam Perbaikan', stats.totalRepair, 'Sedang proses servis / perbaikan'],
+      [
+        3,
+        'Total Barang Kondisi Baik',
+        `${stats.totalGood} Unit`,
+        `Aset Terpadu: ${stats.schoolGood} · Komponen Labkom: ${stats.labGood}`,
+      ],
+      [
+        4,
+        'Total Barang Rusak',
+        `${stats.totalBroken} Unit`,
+        `Komponen lab bermasalah: ${stats.labBroken}`,
+      ],
+      [
+        5,
+        'Total Barang Dalam Perbaikan',
+        `${stats.totalRepair} Unit`,
+        `Komponen lab dalam perbaikan: ${stats.labRepair}`,
+      ],
       [6, 'Total Barang Sedang Dipinjam', `${stats.borrowedQty} Unit`, 'Pengurang stok tersedia'],
       [7, 'Total Transaksi Peminjaman Aktif', stats.activeItemLoansCount, 'Dipinjam / Menunggu / Terlambat'],
       [8, 'Total Peminjaman Lab', stats.totalLabLoans, 'Seluruh jadwal reservasi labkom'],
@@ -467,7 +502,7 @@ export function DashboardView({
             {stats.totalSchoolUnits}
           </p>
           <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-            {stats.totalSchoolTypes} jenis aset tercatat
+            Umum: {stats.generalUnits} · Labkom: {stats.labAssetUnits}
           </p>
         </div>
 
@@ -493,7 +528,7 @@ export function DashboardView({
             {stats.totalGood}
           </p>
           <p className="text-[11px] text-emerald-700 mt-1 tabular-nums">
-            Aset: {stats.schoolGood} · Lab: {stats.labGood}
+            Aset: {stats.schoolGood} unit · Lab: {stats.labGood} komp
           </p>
         </div>
 
@@ -505,7 +540,9 @@ export function DashboardView({
           <p className="text-2xl font-extrabold text-red-600 tabular-nums">
             {stats.totalBroken}
           </p>
-          <p className="text-[11px] text-red-600 mt-1">Rusak ringan / berat / hilang</p>
+          <p className="text-[11px] text-red-600 mt-1">
+            Rusak ringan / berat ({stats.labBroken} komp lab)
+          </p>
         </div>
 
         <div className="bg-white p-4 rounded-2xl border border-amber-200">
@@ -516,7 +553,9 @@ export function DashboardView({
           <p className="text-2xl font-extrabold text-amber-600 tabular-nums">
             {stats.totalRepair}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1">Aset &amp; komponen labkom</p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Aset perbaikan ({stats.labRepair} komp lab)
+          </p>
         </div>
 
         <div className="bg-white p-4 rounded-2xl border border-slate-200">

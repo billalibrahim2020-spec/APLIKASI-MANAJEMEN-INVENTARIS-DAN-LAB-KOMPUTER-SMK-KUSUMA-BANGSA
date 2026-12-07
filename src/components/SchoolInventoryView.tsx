@@ -1,13 +1,16 @@
 import {
+  ArchiveRestore,
   ArrowDownCircle,
   ArrowRightLeft,
   ArrowUpCircle,
+  Building2,
   CheckSquare,
   Edit3,
   Eye,
   History,
   Layers,
   MinusCircle,
+  Monitor,
   PackagePlus,
   Plus,
   QrCode,
@@ -23,11 +26,17 @@ import {
   AppData,
   AssetCondition,
   InventoryTransactionType,
+  LabConfig,
   SchoolInventoryItem,
+  UnifiedSchoolInventoryItem,
   UniversalPrintDocument,
   ViewId,
 } from '../types';
 import { formatIndoDateFull, getTodayISO } from '../utils/dateUtils';
+import {
+  buildUnifiedSchoolInventory,
+  getConditionBreakdown,
+} from '../utils/inventoryIntegration';
 import {
   exportGenericExcel,
   generateInventoryCode,
@@ -38,12 +47,14 @@ import { ReportActionBar } from './ReportActionBar';
 
 interface SchoolInventoryViewProps {
   appData: AppData;
+  labs: LabConfig[];
   activeOfficer: string;
   onSaveItem: (
     itemData: Omit<SchoolInventoryItem, 'id' | 'code' | 'createdAt' | 'updatedAt' | 'createdBy'>,
     editingId?: string
   ) => void;
   onDeleteItem: (itemId: string) => void;
+  onRestoreItem: (itemId: string) => void;
   onAdjustItemQty: (payload: {
     itemId: string;
     newQty: number;
@@ -62,8 +73,8 @@ interface SchoolInventoryViewProps {
   }) => void;
   onAddCategory: (category: string) => void;
   onAddLocation: (location: string) => void;
-  onOpenQRModal: (item: SchoolInventoryItem) => void;
-  onPrintQRLabels: (items: SchoolInventoryItem[]) => void;
+  onOpenQRModal: (item: UnifiedSchoolInventoryItem) => void;
+  onPrintQRLabels: (items: UnifiedSchoolInventoryItem[]) => void;
   onNavigate: (view: ViewId) => void;
   onOpenPreview: (doc: UniversalPrintDocument, onExcel: () => void) => void;
   onDirectPrint: (doc: UniversalPrintDocument) => void;
@@ -88,9 +99,11 @@ const CONDITION_BADGE_MAP: Record<AssetCondition, string> = {
 
 export function SchoolInventoryView({
   appData,
+  labs,
   activeOfficer,
   onSaveItem,
   onDeleteItem,
+  onRestoreItem,
   onAdjustItemQty,
   onItemTransaction,
   onAddCategory,
@@ -104,7 +117,7 @@ export function SchoolInventoryView({
   onConfirmAction,
 }: SchoolInventoryViewProps) {
   const [showForm, setShowForm] = useState(false);
-  const [editingItem, setEditingItem] = useState<SchoolInventoryItem | null>(null);
+  const [editingItem, setEditingItem] = useState<UnifiedSchoolInventoryItem | null>(null);
 
   // Form fields
   const [name, setName] = useState('');
@@ -131,11 +144,30 @@ export function SchoolInventoryView({
   const [filterCat, setFilterCat] = useState('all');
   const [filterLoc, setFilterLoc] = useState('all');
   const [filterCond, setFilterCond] = useState('all');
+  const [showArchived, setShowArchived] = useState(false);
   const [groupByCategory, setGroupByCategory] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
+  const activeUnifiedItems = useMemo(
+    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: false }),
+    [appData, labs]
+  );
+
+  const allUnifiedItems = useMemo(
+    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: true }),
+    [appData, labs]
+  );
+
+  const archivedCount = Math.max(0, allUnifiedItems.length - activeUnifiedItems.length);
+
+  const locationOptions = useMemo(() => {
+    const set = new Set<string>(appData.locations);
+    labs.forEach((l) => set.add(l.shortName));
+    return Array.from(set);
+  }, [appData.locations, labs]);
+
   // Method A: Direct Qty Edit Modal
-  const [qtyEditItem, setQtyEditItem] = useState<SchoolInventoryItem | null>(null);
+  const [qtyEditItem, setQtyEditItem] = useState<UnifiedSchoolInventoryItem | null>(null);
   const [qtyEditTarget, setQtyEditTarget] = useState<number>(0);
   const [qtyEditDate, setQtyEditDate] = useState<string>(getTodayISO());
   const [qtyEditReason, setQtyEditReason] = useState('');
@@ -144,10 +176,10 @@ export function SchoolInventoryView({
   // Method B: Inventory Transaction Modal
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [txType, setTxType] = useState<InventoryTransactionType>('Barang Masuk');
-  const [txItemId, setTxItemId] = useState<string>(appData.schoolInventory[0]?.id || '');
+  const [txItemId, setTxItemId] = useState<string>(activeUnifiedItems[0]?.id || '');
   const [txAmount, setTxAmount] = useState<number>(1);
   const [txTargetLocation, setTxTargetLocation] = useState<string>(
-    appData.locations[0] || 'Lab Komputer 1'
+    locationOptions[0] || 'Lab Komputer 1'
   );
   const [txDate, setTxDate] = useState<string>(getTodayISO());
   const [txReason, setTxReason] = useState('');
@@ -158,7 +190,7 @@ export function SchoolInventoryView({
     [appData.schoolInventory, editingItem]
   );
 
-  const openDirectQtyModal = (item: SchoolInventoryItem) => {
+  const openDirectQtyModal = (item: UnifiedSchoolInventoryItem) => {
     setQtyEditItem(item);
     setQtyEditTarget(item.qty);
     setQtyEditDate(getTodayISO());
@@ -168,17 +200,17 @@ export function SchoolInventoryView({
 
   const openTransactionModal = (
     type: InventoryTransactionType,
-    presetItem?: SchoolInventoryItem
+    presetItem?: UnifiedSchoolInventoryItem
   ) => {
-    if (appData.schoolInventory.length === 0) {
+    if (activeUnifiedItems.length === 0) {
       onNotify('Tambahkan minimal 1 barang inventaris terlebih dahulu.', 'info');
       return;
     }
-    const chosen = presetItem || appData.schoolInventory[0];
+    const chosen = presetItem || activeUnifiedItems[0];
     setTxType(type);
     setTxItemId(chosen.id);
     setTxAmount(1);
-    const altLoc = appData.locations.find((l) => l !== chosen.location) || appData.locations[0];
+    const altLoc = locationOptions.find((l) => l !== chosen.location) || locationOptions[0];
     setTxTargetLocation(altLoc);
     setTxDate(getTodayISO());
     setTxReason('');
@@ -221,7 +253,7 @@ export function SchoolInventoryView({
 
   const handleSubmitTransaction = (e: FormEvent) => {
     e.preventDefault();
-    const item = appData.schoolInventory.find((i) => i.id === txItemId);
+    const item = activeUnifiedItems.find((i) => i.id === txItemId);
     if (!item) {
       onNotify('Pilih barang terlebih dahulu.', 'error');
       return;
@@ -274,7 +306,7 @@ export function SchoolInventoryView({
     setPurchaseDate(getTodayISO());
     setFundingSource('Dana BOS');
     setPurchasePrice('');
-    setLocation(appData.locations[0] || 'Lab Komputer 1');
+    setLocation(locationOptions[0] || 'Lab Komputer 1');
     setCondition('Baik');
     setPhotoDataUrl('');
     setNotes('');
@@ -285,14 +317,14 @@ export function SchoolInventoryView({
     setShowForm(true);
   };
 
-  const startEdit = (item: SchoolInventoryItem) => {
+  const startEdit = (item: UnifiedSchoolInventoryItem) => {
     setEditingItem(item);
     setName(item.name);
     setCategory(item.category);
     setBrand(item.brand);
     setModel(item.model);
     setSerialNumber(item.serialNumber || '');
-    setQty(item.qty);
+    setQty(Math.max(1, item.qty));
     setUnit(item.unit);
     setPurchaseDate(item.purchaseDate);
     setFundingSource(item.fundingSource);
@@ -399,33 +431,81 @@ export function SchoolInventoryView({
       'Tidak Dapat Digunakan': 0,
     };
     let totalUnits = 0;
-    appData.schoolInventory.forEach((item) => {
-      totalUnits += Number(item.qty) || 0;
-      counts[item.condition] = (counts[item.condition] || 0) + (Number(item.qty) || 0);
+    let labUnitsCount = 0;
+    let generalUnitsCount = 0;
+    let labRecordsCount = 0;
+    let generalRecordsCount = 0;
+    const perLabCounts: Record<string, number> = {};
+    labs.forEach((l) => {
+      perLabCounts[l.shortName] = 0;
     });
-    return { counts, totalUnits, totalRecords: appData.schoolInventory.length };
-  }, [appData.schoolInventory]);
+
+    activeUnifiedItems.forEach((item) => {
+      const q = Number(item.qty) || 0;
+      totalUnits += q;
+      counts[item.condition] = (counts[item.condition] || 0) + q;
+      if (item.isLabSynced) {
+        labUnitsCount += q;
+        labRecordsCount += 1;
+        perLabCounts[item.location] = (perLabCounts[item.location] || 0) + q;
+      } else {
+        generalUnitsCount += q;
+        generalRecordsCount += 1;
+      }
+    });
+    return {
+      counts,
+      totalUnits,
+      totalRecords: activeUnifiedItems.length,
+      labUnitsCount,
+      generalUnitsCount,
+      labRecordsCount,
+      generalRecordsCount,
+      perLabCounts,
+    };
+  }, [activeUnifiedItems, labs]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return appData.schoolInventory.filter((item) => {
+    const baseList = showArchived ? allUnifiedItems : activeUnifiedItems;
+    return baseList.filter((item) => {
       if (filterCat !== 'all' && item.category !== filterCat) return false;
-      if (filterLoc !== 'all' && item.location !== filterLoc) return false;
+      if (filterLoc === 'source:school' && item.isLabSynced) return false;
+      else if (filterLoc === 'source:lab' && !item.isLabSynced) return false;
+      else if (
+        filterLoc !== 'all' &&
+        filterLoc !== 'source:school' &&
+        filterLoc !== 'source:lab' &&
+        item.location !== filterLoc
+      ) {
+        return false;
+      }
       if (filterCond !== 'all' && item.condition !== filterCond) return false;
       if (q) {
         const match =
           item.name.toLowerCase().includes(q) ||
           item.code.toLowerCase().includes(q) ||
           item.brand.toLowerCase().includes(q) ||
-          item.model.toLowerCase().includes(q);
+          item.model.toLowerCase().includes(q) ||
+          (item.serialNumber || '').toLowerCase().includes(q) ||
+          item.location.toLowerCase().includes(q) ||
+          item.sourceType.toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [appData.schoolInventory, filterCat, filterCond, filterLoc, search]);
+  }, [
+    activeUnifiedItems,
+    allUnifiedItems,
+    filterCat,
+    filterCond,
+    filterLoc,
+    search,
+    showArchived,
+  ]);
 
   const groupedByCat = useMemo(() => {
-    const map: Record<string, SchoolInventoryItem[]> = {};
+    const map: Record<string, UnifiedSchoolInventoryItem[]> = {};
     filteredItems.forEach((item) => {
       if (!map[item.category]) map[item.category] = [];
       map[item.category].push(item);
@@ -459,27 +539,46 @@ export function SchoolInventoryView({
       'No',
       'Kode Inventaris',
       'Nama Barang',
+      'Sumber Barang',
       'Kategori',
       'Merek/Tipe',
       'Jumlah',
+      'Baik',
+      'Rusak Ringan',
+      'Rusak Berat',
       'Lokasi',
       'Kondisi',
       'Keterangan',
     ];
-    const rows = itemsToExportOrPrint.map((item, idx) => [
-      idx + 1,
-      item.code,
-      item.name,
-      item.category,
-      `${item.brand} ${item.model !== '-' ? item.model : ''}`.trim(),
-      `${item.qty} ${item.unit}`,
-      item.location,
-      item.condition,
-      item.notes || '-',
-    ]);
+    const rows = itemsToExportOrPrint.map((item, idx) => {
+      const br = getConditionBreakdown(item);
+      return [
+        idx + 1,
+        item.code,
+        item.name,
+        item.sourceType,
+        item.category,
+        `${item.brand} ${item.model !== '-' ? item.model : ''}`.trim(),
+        `${item.qty} ${item.unit}`,
+        br.baik,
+        br.rusakRingan,
+        br.rusakBerat,
+        item.location,
+        item.isArchived ? `${item.condition} (Arsip)` : item.condition,
+        item.notes || '-',
+      ];
+    });
+    const filterLocLabel =
+      filterLoc === 'source:school'
+        ? 'Sumber: Inventaris Umum Sekolah'
+        : filterLoc === 'source:lab'
+          ? 'Sumber: Laboratorium Komputer'
+          : filterLoc !== 'all'
+            ? `Lokasi: ${filterLoc}`
+            : '';
     const filterInfo = [
       filterCat !== 'all' ? `Kategori: ${filterCat}` : '',
-      filterLoc !== 'all' ? `Lokasi: ${filterLoc}` : '',
+      filterLocLabel,
       filterCond !== 'all' ? `Kondisi: ${filterCond}` : '',
       selectedIds.length > 0 ? `${selectedIds.length} item dipilih` : '',
     ]
@@ -487,25 +586,24 @@ export function SchoolInventoryView({
       .join(' · ');
 
     return {
-      title: 'LAPORAN INVENTARIS SEKOLAH',
-      subtitle: 'Daftar Aset, Perangkat Elektronik, dan Perlengkapan Sekolah',
+      title: 'LAPORAN INVENTARIS SEKOLAH & LABORATORIUM KOMPUTER',
+      subtitle: 'Daftar Terpadu Aset Sekolah dan Perangkat Laboratorium Komputer',
       orientation: 'landscape',
-      periodLabel: filterInfo || 'Semua Data Inventaris',
+      periodLabel: filterInfo || 'Semua Data Inventaris Terpadu',
       columns,
       rows,
       summaryPairs: [
-        { label: 'Jenis Barang', value: itemsToExportOrPrint.length },
+        { label: 'Data Tercatat', value: itemsToExportOrPrint.length },
         {
           label: 'Total Unit',
           value: itemsToExportOrPrint.reduce((s, i) => s + i.qty, 0),
         },
         { label: 'Kondisi Baik', value: conditionStats.counts.Baik },
         {
-          label: 'Perlu Perhatian',
+          label: 'Rusak Ringan / Berat',
           value:
             conditionStats.counts['Rusak Ringan'] +
-            conditionStats.counts['Rusak Berat'] +
-            conditionStats.counts['Dalam Perbaikan'],
+            conditionStats.counts['Rusak Berat'],
         },
       ],
       officerName: activeOfficer,
@@ -534,8 +632,9 @@ export function SchoolInventoryView({
               Inventaris Aset {appData.schoolSettings.schoolName}
             </h3>
             <p className="text-xs text-slate-500 tabular-nums">
-              {conditionStats.totalRecords} jenis barang terdaftar · {conditionStats.totalUnits} total
-              unit
+              {conditionStats.totalRecords} data barang aktif ({conditionStats.totalUnits} total
+              unit) · Umum Sekolah: <strong>{conditionStats.generalUnitsCount}</strong> · Labkom:{' '}
+              <strong>{conditionStats.labUnitsCount}</strong>
               {selectedIds.length > 0 ? ` · ${selectedIds.length} item dipilih untuk cetak` : ''}
             </p>
           </div>
@@ -650,11 +749,20 @@ export function SchoolInventoryView({
               </div>
               <div>
                 <h4 className="font-bold text-slate-900 text-base">
-                  {editingItem ? 'Edit Data Barang Inventaris' : 'Tambah Barang Inventaris Baru'}
+                  {editingItem
+                    ? editingItem.isLabSynced
+                      ? 'Edit Perangkat Terintegrasi Laboratorium Komputer'
+                      : 'Edit Data Barang Inventaris'
+                    : 'Tambah Barang Inventaris Baru'}
                 </h4>
                 <p className="text-xs text-slate-500">
-                  Kode Inventaris Otomatis:{' '}
+                  Kode Inventaris:{' '}
                   <strong className="font-mono text-blue-800">{previewCode}</strong>
+                  {editingItem?.isLabSynced && (
+                    <span className="ml-2 text-indigo-700 font-semibold">
+                      · Sinkron otomatis dengan menu Inventaris Lab Komputer
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
@@ -727,7 +835,7 @@ export function SchoolInventoryView({
                 onChange={(e) => setLocation(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-slate-50 focus:bg-white"
               >
-                {appData.locations.map((loc) => (
+                {locationOptions.map((loc) => (
                   <option key={loc} value={loc}>
                     {loc}
                   </option>
@@ -795,9 +903,15 @@ export function SchoolInventoryView({
                   type="number"
                   min={1}
                   required
+                  disabled={Boolean(editingItem?.isLabSynced)}
                   value={qty}
                   onChange={(e) => setQty(parseInt(e.target.value, 10) || 1)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold bg-slate-50 focus:bg-white tabular-nums"
+                  title={
+                    editingItem?.isLabSynced
+                      ? 'Gunakan tombol Jumlah atau Menu Lab Komputer untuk mengubah jumlah unit lab'
+                      : undefined
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold bg-slate-50 focus:bg-white disabled:bg-slate-100 disabled:text-slate-500 tabular-nums"
                 />
               </div>
               <div>
@@ -932,6 +1046,82 @@ export function SchoolInventoryView({
         </form>
       )}
 
+      {/* Lab Komputer Integration Strip & Quick Source Switcher */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setFilterLoc('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition tabular-nums ${
+                filterLoc === 'all'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Semua Barang ({conditionStats.totalRecords})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterLoc('source:lab')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition tabular-nums inline-flex items-center gap-1.5 ${
+                filterLoc === 'source:lab'
+                  ? 'bg-indigo-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Dari Lab Komputer ({conditionStats.labRecordsCount} unit)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterLoc('source:school')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition tabular-nums inline-flex items-center gap-1.5 ${
+                filterLoc === 'source:school'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>Inventaris Umum ({conditionStats.generalRecordsCount} data)</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('inventory')}
+            className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold inline-flex items-center gap-1.5 self-start lg:self-auto whitespace-nowrap"
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>Kelola di Inventaris Lab Komputer</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-[11px]">
+          <span className="font-semibold text-slate-500 mr-1">
+            Perangkat Labkom tercantum otomatis:
+          </span>
+          {labs.map((l) => {
+            const countInLab = conditionStats.perLabCounts[l.shortName] || 0;
+            const active = filterLoc === l.shortName;
+            return (
+              <button
+                key={l.id}
+                type="button"
+                onClick={() => setFilterLoc(active ? 'all' : l.shortName)}
+                className={`px-2.5 py-1 rounded-lg border font-semibold transition tabular-nums ${
+                  active
+                    ? 'bg-blue-700 text-white border-blue-700'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+              >
+                {l.shortName}: {countInLab}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Filter & Search Bar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -964,12 +1154,18 @@ export function SchoolInventoryView({
             onChange={(e) => setFilterLoc(e.target.value)}
             className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
           >
-            <option value="all">Semua Lokasi</option>
-            {appData.locations.map((loc) => (
-              <option key={loc} value={loc}>
-                {loc}
-              </option>
-            ))}
+            <option value="all">Semua Sumber &amp; Lokasi</option>
+            <optgroup label="Filter Sumber Barang">
+              <option value="source:school">Inventaris Umum Sekolah</option>
+              <option value="source:lab">Laboratorium Komputer (Semua Lab 1–5)</option>
+            </optgroup>
+            <optgroup label="Filter Lokasi Ruangan">
+              {locationOptions.map((loc) => (
+                <option key={loc} value={loc}>
+                  {loc}
+                </option>
+              ))}
+            </optgroup>
           </select>
 
           <select
@@ -988,21 +1184,34 @@ export function SchoolInventoryView({
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
           <span className="text-slate-500 tabular-nums">
-            Menampilkan <strong>{filteredItems.length}</strong> barang (
-            {filteredItems.reduce((s, i) => s + i.qty, 0)} unit)
+            Menampilkan <strong>{filteredItems.length}</strong> data (
+            {filteredItems.reduce((s, i) => s + i.qty, 0)} unit aktif)
           </span>
-          <button
-            type="button"
-            onClick={() => setGroupByCategory((p) => !p)}
-            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
-              groupByCategory
-                ? 'bg-blue-700 text-white border-blue-700'
-                : 'bg-slate-50 text-slate-700 border-slate-300'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{groupByCategory ? 'Tampilan Tabel Standar' : 'Kelompokkan per Kategori'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {archivedCount > 0 && (
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-slate-700 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showArchived}
+                  onChange={(e) => setShowArchived(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                />
+                <span>Tampilkan Arsip ({archivedCount})</span>
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={() => setGroupByCategory((p) => !p)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                groupByCategory
+                  ? 'bg-blue-700 text-white border-blue-700'
+                  : 'bg-slate-50 text-slate-700 border-slate-300'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{groupByCategory ? 'Tampilan Tabel Standar' : 'Kelompokkan per Kategori'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1022,7 +1231,7 @@ export function SchoolInventoryView({
                 <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                   <h4 className="font-bold text-slate-900 text-sm">{catName}</h4>
                   <span className="text-xs font-semibold text-blue-800 tabular-nums">
-                    {items.length} jenis · {items.reduce((s, i) => s + i.qty, 0)} unit
+                    {items.length} data · {items.reduce((s, i) => s + i.qty, 0)} unit
                   </span>
                 </div>
                 <div className="overflow-x-auto">
@@ -1031,6 +1240,7 @@ export function SchoolInventoryView({
                       <tr className="border-b border-slate-200 text-[11px] text-slate-500 uppercase">
                         <th className="py-2.5 px-4">Kode</th>
                         <th className="py-2.5 px-4">Nama Barang</th>
+                        <th className="py-2.5 px-4">Sumber Barang</th>
                         <th className="py-2.5 px-4">Merek/Tipe</th>
                         <th className="py-2.5 px-4">Stok Tersedia</th>
                         <th className="py-2.5 px-4">Lokasi</th>
@@ -1042,12 +1252,31 @@ export function SchoolInventoryView({
                       {items.map((item) => {
                         const avail = getAvailableQtyForItem(item, appData.itemLoans);
                         return (
-                          <tr key={item.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-4 font-mono font-bold text-blue-900">
+                          <tr
+                            key={item.id}
+                            className={`hover:bg-slate-50 ${item.isArchived ? 'opacity-60 bg-slate-50/70' : ''}`}
+                          >
+                            <td className="py-2.5 px-4 font-mono font-bold text-blue-900 whitespace-nowrap">
                               {item.code}
                             </td>
                             <td className="py-2.5 px-4 font-semibold text-slate-900">
                               {item.name}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                                  item.isLabSynced
+                                    ? 'bg-indigo-50 text-indigo-800 border border-indigo-200/70'
+                                    : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                }`}
+                              >
+                                {item.isLabSynced ? (
+                                  <Monitor className="w-3 h-3" />
+                                ) : (
+                                  <Building2 className="w-3 h-3" />
+                                )}
+                                <span>{item.sourceType}</span>
+                              </span>
                             </td>
                             <td className="py-2.5 px-4 text-slate-600">
                               {item.brand} {item.model !== '-' ? item.model : ''}
@@ -1058,21 +1287,28 @@ export function SchoolInventoryView({
                             <td className="py-2.5 px-4">{item.location}</td>
                             <td className="py-2.5 px-4">
                               <span
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap ${
                                   CONDITION_BADGE_MAP[item.condition]
                                 }`}
                               >
                                 {item.condition}
                               </span>
+                              {item.isArchived && (
+                                <span className="ml-1 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                                  Arsip
+                                </span>
+                              )}
                             </td>
                             <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => openDirectQtyModal(item)}
-                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
-                              >
-                                Edit Jumlah
-                              </button>
+                              {!item.isArchived && (
+                                <button
+                                  type="button"
+                                  onClick={() => openDirectQtyModal(item)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                                >
+                                  Edit Jumlah
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => onOpenQRModal(item)}
@@ -1080,13 +1316,24 @@ export function SchoolInventoryView({
                               >
                                 Detail/QR
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => startEdit(item)}
-                                className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold"
-                              >
-                                Edit
-                              </button>
+                              {!item.isArchived ? (
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(item)}
+                                  className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold"
+                                >
+                                  Edit
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onRestoreItem(item.id)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold inline-flex items-center gap-1"
+                                >
+                                  <ArchiveRestore className="w-3 h-3" />
+                                  <span>Pulihkan</span>
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1120,9 +1367,10 @@ export function SchoolInventoryView({
                   </th>
                   <th className="py-3.5 px-3">Kode</th>
                   <th className="py-3.5 px-3">Nama Barang</th>
+                  <th className="py-3.5 px-3">Sumber Barang</th>
                   <th className="py-3.5 px-3">Kategori</th>
                   <th className="py-3.5 px-3">Merek / Tipe</th>
-                  <th className="py-3.5 px-3">Stok (Tersedia/Total)</th>
+                  <th className="py-3.5 px-3">Stok &amp; Kondisi (B / RR / RB)</th>
                   <th className="py-3.5 px-3">Lokasi</th>
                   <th className="py-3.5 px-3">Kondisi</th>
                   <th className="py-3.5 px-3 text-right">Aksi</th>
@@ -1131,17 +1379,22 @@ export function SchoolInventoryView({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filteredItems.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-slate-400">
-                      Belum ada barang inventaris sekolah. Klik <strong>Tambah Barang</strong> untuk
-                      memulai pendataan.
+                    <td colSpan={10} className="py-10 text-center text-slate-400">
+                      Belum ada barang inventaris sekolah yang sesuai filter. Klik{' '}
+                      <strong>Tambah Barang</strong> atau tambahkan perangkat dari{' '}
+                      <strong>Inventaris Lab Komputer</strong>.
                     </td>
                   </tr>
                 ) : (
                   filteredItems.map((item) => {
                     const avail = getAvailableQtyForItem(item, appData.itemLoans);
                     const isChecked = selectedIds.includes(item.id);
+                    const br = getConditionBreakdown(item);
                     return (
-                      <tr key={item.id} className="hover:bg-slate-50">
+                      <tr
+                        key={item.id}
+                        className={`hover:bg-slate-50 ${item.isArchived ? 'opacity-65 bg-slate-50/70' : ''}`}
+                      >
                         <td className="py-3 px-3">
                           <button
                             type="button"
@@ -1165,18 +1418,44 @@ export function SchoolInventoryView({
                               SN: {item.serialNumber}
                             </div>
                           )}
+                          {item.notes && (
+                            <div className="text-[10px] text-slate-500 font-normal truncate max-w-[220px]">
+                              {item.notes}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                              item.isLabSynced
+                                ? 'bg-indigo-50 text-indigo-800 border border-indigo-200/70'
+                                : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            {item.isLabSynced ? (
+                              <Monitor className="w-3 h-3" />
+                            ) : (
+                              <Building2 className="w-3 h-3" />
+                            )}
+                            <span>{item.sourceType}</span>
+                          </span>
                         </td>
                         <td className="py-3 px-3 text-slate-600">{item.category}</td>
                         <td className="py-3 px-3 text-slate-600">
                           {item.brand} {item.model !== '-' ? item.model : ''}
                         </td>
-                        <td className="py-3 px-3 tabular-nums">
-                          <strong className={avail === 0 ? 'text-red-600' : 'text-emerald-700'}>
-                            {avail}
-                          </strong>{' '}
-                          / {item.qty} {item.unit}
+                        <td className="py-3 px-3 tabular-nums whitespace-nowrap">
+                          <div>
+                            <strong className={avail === 0 ? 'text-red-600' : 'text-emerald-700'}>
+                              {avail}
+                            </strong>{' '}
+                            / {item.qty} {item.unit}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            B:{br.baik} · RR:{br.rusakRingan} · RB:{br.rusakBerat}
+                          </div>
                         </td>
-                        <td className="py-3 px-3 text-slate-700">{item.location}</td>
+                        <td className="py-3 px-3 text-slate-700 whitespace-nowrap">{item.location}</td>
                         <td className="py-3 px-3">
                           <span
                             className={`px-2 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap ${
@@ -1185,25 +1464,34 @@ export function SchoolInventoryView({
                           >
                             {item.condition}
                           </span>
+                          {item.isArchived && (
+                            <div className="text-[10px] font-semibold text-slate-500 mt-0.5">
+                              Diarsipkan ({item.unitStatus || 'Nonaktif'})
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-right space-x-1 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openDirectQtyModal(item)}
-                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"
-                            title="Edit Jumlah Langsung"
-                          >
-                            <SlidersHorizontal className="w-3 h-3" />
-                            <span>Jumlah</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openTransactionModal('Mutasi Antar-Lokasi', item)}
-                            className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800"
-                            title="Mutasi Antar-Lokasi"
-                          >
-                            <ArrowRightLeft className="w-3.5 h-3.5 inline" />
-                          </button>
+                          {!item.isArchived && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openDirectQtyModal(item)}
+                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"
+                                title="Edit Jumlah Langsung"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>Jumlah</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openTransactionModal('Mutasi Antar-Lokasi', item)}
+                                className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800"
+                                title="Mutasi Antar-Lokasi"
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5 inline" />
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => onOpenQRModal(item)}
@@ -1212,40 +1500,55 @@ export function SchoolInventoryView({
                           >
                             <Eye className="w-3.5 h-3.5 inline" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => startEdit(item)}
-                            className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700"
-                            title="Edit"
-                          >
-                            <Edit3 className="w-3.5 h-3.5 inline" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const borrowed = getBorrowedQtyForItem(appData.itemLoans, item.id);
-                              if (borrowed > 0) {
-                                onNotify(
-                                  `Barang tidak dapat dihapus karena ${borrowed} unit sedang dipinjam.`,
-                                  'error'
-                                );
-                                return;
-                              }
-                              onConfirmAction({
-                                title: 'Hapus Barang Inventaris?',
-                                subtitle: `${item.code} · ${item.name}`,
-                                message:
-                                  'Data barang ini akan dihapus dari daftar inventaris sekolah. Riwayat perubahannya tetap tercatat.',
-                                confirmText: 'Ya, Hapus',
-                                isDanger: true,
-                                onConfirm: () => onDeleteItem(item.id),
-                              });
-                            }}
-                            className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
-                            title="Hapus"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 inline" />
-                          </button>
+                          {!item.isArchived ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => startEdit(item)}
+                                className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700"
+                                title="Edit"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 inline" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const borrowed = getBorrowedQtyForItem(appData.itemLoans, item.id);
+                                  if (borrowed > 0) {
+                                    onNotify(
+                                      `Barang tidak dapat diarsipkan karena ${borrowed} unit sedang dipinjam.`,
+                                      'error'
+                                    );
+                                    return;
+                                  }
+                                  onConfirmAction({
+                                    title: 'Arsipkan / Keluarkan Barang Inventaris?',
+                                    subtitle: `${item.code} · ${item.name} (${item.sourceType})`,
+                                    message: item.isLabSynced
+                                      ? 'Perangkat lab ini akan ditandai nonaktif ("Dihapus dari inventaris") dan diarsipkan tanpa menghapus riwayat pemeriksaan maupun riwayat stok.'
+                                      : 'Barang ini akan diarsipkan dari daftar inventaris aktif tanpa menghapus riwayat pemeriksaan maupun perubahan stoknya.',
+                                    confirmText: 'Ya, Arsipkan',
+                                    isDanger: true,
+                                    onConfirm: () => onDeleteItem(item.id),
+                                  });
+                                }}
+                                className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
+                                title="Arsipkan / Hapus dari Inventaris Aktif"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 inline" />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onRestoreItem(item.id)}
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold inline-flex items-center gap-1"
+                              title="Aktifkan Kembali"
+                            >
+                              <ArchiveRestore className="w-3.5 h-3.5" />
+                              <span>Pulihkan</span>
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1479,19 +1782,20 @@ export function SchoolInventoryView({
                 value={txItemId}
                 onChange={(e) => {
                   setTxItemId(e.target.value);
-                  const found = appData.schoolInventory.find((i) => i.id === e.target.value);
+                  const found = activeUnifiedItems.find((i) => i.id === e.target.value);
                   if (found) {
-                    const alt = appData.locations.find((l) => l !== found.location) || found.location;
+                    const alt = locationOptions.find((l) => l !== found.location) || found.location;
                     setTxTargetLocation(alt);
                   }
                 }}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-semibold"
               >
-                {appData.schoolInventory.map((it) => {
+                {activeUnifiedItems.map((it) => {
                   const avail = getAvailableQtyForItem(it, appData.itemLoans);
                   return (
                     <option key={it.id} value={it.id}>
-                      {it.code} — {it.name} ({it.location}) · Tersedia: {avail}/{it.qty} {it.unit}
+                      {it.code} — {it.name} ({it.location}) · {it.sourceType} · Tersedia: {avail}/
+                      {it.qty} {it.unit}
                     </option>
                   );
                 })}
@@ -1499,7 +1803,7 @@ export function SchoolInventoryView({
             </div>
 
             {(() => {
-              const selected = appData.schoolInventory.find((i) => i.id === txItemId);
+              const selected = activeUnifiedItems.find((i) => i.id === txItemId);
               if (!selected) return null;
               const avail = getAvailableQtyForItem(selected, appData.itemLoans);
               const isIncrease = txType === 'Barang Masuk' || txType === 'Penambahan Barang';
@@ -1579,7 +1883,7 @@ export function SchoolInventoryView({
                           onChange={(e) => setTxTargetLocation(e.target.value)}
                           className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-semibold"
                         >
-                          {appData.locations
+                          {locationOptions
                             .filter((loc) => loc !== selected.location)
                             .map((loc) => (
                               <option key={loc} value={loc}>

@@ -24,6 +24,7 @@ import {
   ViewId,
 } from '../types';
 import { formatIndoDateFull, getTodayISO } from '../utils/dateUtils';
+import { isLabUnitArchived } from '../utils/inventoryIntegration';
 import { exportGenericExcel, getTotalSystemPCs } from '../utils/labDataUtils';
 import { ReportActionBar } from './ReportActionBar';
 
@@ -108,6 +109,7 @@ export function InventoryView({
   const [unitLabFilter, setUnitLabFilter] = useState<string>('lab1');
   const [unitTypeFilter, setUnitTypeFilter] = useState<string>('all');
   const [unitSearch, setUnitSearch] = useState('');
+  const [showArchivedUnits, setShowArchivedUnits] = useState(false);
   const [filterLab, setFilterLab] = useState<string>('all');
   const [filterDevice, setFilterDevice] = useState<string>('all');
 
@@ -131,15 +133,21 @@ export function InventoryView({
   const selectedLabMeta = labs.find((l) => l.id === targetLab) || labs[0];
   const safeQty = Math.max(1, Number(qty) || 1);
 
+  const activeUnits = useMemo(
+    () => appData.labUnits.filter((u) => !isLabUnitArchived(u)),
+    [appData.labUnits]
+  );
+
+  const archivedUnitCount = Math.max(0, appData.labUnits.length - activeUnits.length);
+
   const spareTotal = useMemo(() => {
-    return appData.labUnits.filter(
-      (u) => u.deviceType !== 'PC' && (u.unitStatus || 'Aktif') === 'Aktif'
-    ).length;
-  }, [appData.labUnits]);
+    return activeUnits.filter((u) => u.deviceType !== 'PC').length;
+  }, [activeUnits]);
 
   const filteredUnits = useMemo(() => {
     const q = unitSearch.trim().toLowerCase();
-    return appData.labUnits
+    const baseUnits = showArchivedUnits ? appData.labUnits : activeUnits;
+    return baseUnits
       .filter((u) => {
         if (unitLabFilter !== 'all' && u.labId !== unitLabFilter) return false;
         if (unitTypeFilter !== 'all' && u.deviceType !== unitTypeFilter) return false;
@@ -155,7 +163,7 @@ export function InventoryView({
         return true;
       })
       .sort((a, b) => a.labId.localeCompare(b.labId) || a.code.localeCompare(b.code));
-  }, [appData.labUnits, unitLabFilter, unitSearch, unitTypeFilter]);
+  }, [activeUnits, appData.labUnits, showArchivedUnits, unitLabFilter, unitSearch, unitTypeFilter]);
 
   const filteredLogs = useMemo(() => {
     let logs = [...appData.inventoryLogs];
@@ -387,8 +395,15 @@ export function InventoryView({
             </h3>
             <p className="text-xs text-slate-500 tabular-nums">
               Total Komputer Aktif: <strong>{grandTotalPC} Unit PC</strong> (
-              <strong>{grandTotalPC * 7} Komponen</strong>) · Total Record Unit:{' '}
-              <strong>{appData.labUnits.length} Unit</strong>
+              <strong>{grandTotalPC * 7} Komponen</strong>) · Total Unit Aktif:{' '}
+              <strong>{activeUnits.length} Unit</strong> ·{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('school-inventory')}
+                className="text-blue-700 hover:underline font-semibold"
+              >
+                Lihat seluruh unit di Inventaris Sekolah &rarr;
+              </button>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -726,6 +741,18 @@ export function InventoryView({
               />
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
             </div>
+
+            {archivedUnitCount > 0 && (
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showArchivedUnits}
+                  onChange={(e) => setShowArchivedUnits(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                />
+                <span>Arsip ({archivedUnitCount})</span>
+              </label>
+            )}
           </div>
         </div>
 
@@ -751,8 +778,9 @@ export function InventoryView({
               ) : (
                 filteredUnits.map((unit) => {
                   const labLabel = labs.find((l) => l.id === unit.labId)?.shortName || unit.labId;
+                  const archived = isLabUnitArchived(unit);
                   return (
-                    <tr key={unit.id} className="hover:bg-slate-50">
+                    <tr key={unit.id} className={`hover:bg-slate-50 ${archived ? 'opacity-60 bg-slate-50/70' : ''}`}>
                       <td className="py-2.5 px-4 font-mono font-bold text-blue-900 whitespace-nowrap">
                         {unit.code}
                       </td>
@@ -781,37 +809,45 @@ export function InventoryView({
                         </div>
                       </td>
                       <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => setEditUnitModal({ ...unit })}
-                          className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold inline-flex items-center gap-1"
-                          title="Ubah identitas perangkat"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                          <span>Identitas</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openMoveModal(unit)}
-                          className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold inline-flex items-center gap-1"
-                          title="Pindahkan ke laboratorium lain"
-                        >
-                          <ArrowRightLeft className="w-3 h-3" />
-                          <span>Pindah</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDeleteUnitModal(unit);
-                            setDeleteDate(getTodayISO());
-                            setDeleteReason('');
-                          }}
-                          className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold inline-flex items-center gap-1"
-                          title="Hapus perangkat dari inventaris"
-                        >
-                          <MinusCircle className="w-3 h-3" />
-                          <span>Hapus</span>
-                        </button>
+                        {!archived ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditUnitModal({ ...unit })}
+                              className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold inline-flex items-center gap-1"
+                              title="Ubah identitas perangkat"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Identitas</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openMoveModal(unit)}
+                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold inline-flex items-center gap-1"
+                              title="Pindahkan ke laboratorium lain"
+                            >
+                              <ArrowRightLeft className="w-3 h-3" />
+                              <span>Pindah</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteUnitModal(unit);
+                                setDeleteDate(getTodayISO());
+                                setDeleteReason('');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold inline-flex items-center gap-1"
+                              title="Arsipkan / keluarkan perangkat dari inventaris aktif"
+                            >
+                              <MinusCircle className="w-3 h-3" />
+                              <span>Hapus</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-slate-400">
+                            Diarsipkan
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1258,7 +1294,7 @@ export function InventoryView({
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h4 className="font-bold text-red-700 text-base">
-                  Keluarkan / Hapus Perangkat Lab
+                  Arsipkan / Keluarkan Perangkat Lab
                 </h4>
                 <p className="text-xs text-slate-500 font-mono">
                   {deleteUnitModal.code} · {deleteUnitModal.name}
@@ -1273,9 +1309,14 @@ export function InventoryView({
               </button>
             </div>
 
+            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              Perangkat akan dinonaktifkan dari inventaris aktif (termasuk Inventaris Sekolah)
+              tanpa menghapus riwayat pemeriksaan maupun riwayat perubahan stok.
+            </p>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Tanggal Penghapusan *
+                Tanggal Pengarsipan *
               </label>
               <input
                 type="date"
@@ -1312,7 +1353,7 @@ export function InventoryView({
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
               >
-                Hapus Unit &amp; Catat Riwayat
+                Arsipkan &amp; Catat Riwayat
               </button>
             </div>
           </form>

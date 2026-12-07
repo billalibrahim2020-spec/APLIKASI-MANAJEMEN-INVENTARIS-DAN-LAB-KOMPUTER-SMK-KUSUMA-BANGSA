@@ -1,12 +1,12 @@
 import { Printer, QrCode, Search, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
-import { AppData, SchoolInventoryItem } from '../types';
+import { AppData, SchoolInventoryItem, UnifiedSchoolInventoryItem } from '../types';
 import { formatIndoDateFull } from '../utils/dateUtils';
 import { getAvailableQtyForItem } from '../utils/labDataUtils';
 
 interface QRCodeModalProps {
-  item: SchoolInventoryItem | null;
+  item: UnifiedSchoolInventoryItem | SchoolInventoryItem | null;
   appData: AppData;
   onClose: () => void;
   onPrintLabel: (items: SchoolInventoryItem[]) => void;
@@ -30,6 +30,15 @@ export function QRCodeModal({
   }, [item]);
 
   if (!item) return null;
+
+  const isLabSynced =
+    'isLabSynced' in item ? Boolean(item.isLabSynced) : item.id.startsWith('unit_');
+  const sourceLabel =
+    'sourceType' in item
+      ? item.sourceType
+      : isLabSynced
+        ? 'Laboratorium Komputer'
+        : 'Inventaris Umum Sekolah';
 
   const available = getAvailableQtyForItem(item, appData.itemLoans);
   const itemHistory = appData.inventoryHistory
@@ -80,7 +89,7 @@ export function QRCodeModal({
                 type="text"
                 value={scanInput}
                 onChange={(e) => setScanInput(e.target.value)}
-                placeholder="Simulasi Scan QR: ketik kode inventaris (mis. INV-KB-2026-0001)..."
+                placeholder="Simulasi Scan QR: ketik kode inventaris (mis. LAB1-PC-001 / INV-KB-2026-0001)..."
                 className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
               />
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
@@ -105,9 +114,20 @@ export function QRCodeModal({
             </div>
 
             <div className="sm:col-span-8 space-y-2 text-xs">
-              <div>
-                <p className="text-[11px] text-slate-500 font-semibold">Nama Barang</p>
-                <p className="text-base font-extrabold text-slate-900">{item.name}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] text-slate-500 font-semibold">Nama Barang</p>
+                  <p className="text-base font-extrabold text-slate-900">{item.name}</p>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                    isLabSynced
+                      ? 'bg-indigo-100 text-indigo-800'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {sourceLabel}
+                </span>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>

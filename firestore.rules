@@ -247,7 +247,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'code', 'unitNumber', 'name', 'deviceType', 'labId',
-          'brand', 'model', 'specs', 'serialNumber', 'condition', 'unitStatus', 'notes',
+          'brand', 'model', 'specs', 'serialNumber', 'condition', 'unitStatus', 'purchaseDate', 'notes',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -265,6 +265,7 @@ service cloud.firestore {
         (!('serialNumber' in data) || isShortStr(data.serialNumber, 200)) &&
         isValidAssetCondition(data.condition) &&
         data.unitStatus in ['Aktif', 'Tidak Aktif', 'Dipindahkan', 'Dihapus dari inventaris'] &&
+        (!('purchaseDate' in data) || isShortStr(data.purchaseDate, 40)) &&
         isShortStr(data.notes, 1500) &&
         isValidId(data.updatedBy) &&
         data.updatedBy == request.auth.uid;
@@ -314,7 +315,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'code', 'name', 'category', 'brand', 'model', 'serialNumber',
           'qty', 'unit', 'purchaseDate', 'fundingSource', 'purchasePrice',
-          'location', 'condition', 'photoDataUrl', 'notes', 'createdBy',
+          'location', 'condition', 'photoDataUrl', 'notes', 'archived', 'createdBy',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -336,6 +337,7 @@ service cloud.firestore {
         isValidAssetCondition(data.condition) &&
         (!('photoDataUrl' in data) || isShortStr(data.photoDataUrl, 200000)) &&
         isShortStr(data.notes, 1500) &&
+        (!('archived' in data) || data.archived is bool) &&
         isNonEmptyStr(data.createdBy, 200) &&
         isValidId(data.updatedBy) &&
         data.updatedBy == request.auth.uid;
@@ -637,7 +639,7 @@ service cloud.firestore {
         isAdmin() ||
         incoming().diff(existing()).affectedKeys().hasOnly([
           'code', 'unitNumber', 'name', 'deviceType', 'labId', 'brand', 'model',
-          'specs', 'serialNumber', 'condition', 'unitStatus', 'notes', 'updatedBy', 'updatedAt'
+          'specs', 'serialNumber', 'condition', 'unitStatus', 'purchaseDate', 'notes', 'updatedBy', 'updatedAt'
         ])
       );
       allow delete: if isValidId(unitId) && isOperator();
@@ -667,7 +669,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'category', 'brand', 'model', 'serialNumber', 'qty', 'unit',
             'purchaseDate', 'fundingSource', 'purchasePrice', 'location', 'condition',
-            'photoDataUrl', 'notes', 'updatedBy', 'updatedAt'
+            'photoDataUrl', 'notes', 'archived', 'updatedBy', 'updatedAt'
           ])
         )
       );
@@ -707,8 +709,10 @@ service cloud.firestore {
       allow create: if isValidId(loanId) &&
         isOperator() &&
         isValidItemLoan(incoming(), loanId) &&
-        validCreateTimestamps(incoming()) &&
-        existsAfter(/databases/$(database)/documents/school_inventory/$(incoming().itemId));
+        validCreateTimestamps(incoming()) && (
+          existsAfter(/databases/$(database)/documents/school_inventory/$(incoming().itemId)) ||
+          existsAfter(/databases/$(database)/documents/lab_units/$(incoming().itemId))
+        );
       allow update: if isValidId(loanId) && isOperator() && isValidItemLoan(incoming(), loanId) && validUpdateTimestamps(incoming()) && (
         isAdmin() || (
           !(existing().status in ['Sudah Dikembalikan', 'Dibatalkan']) &&

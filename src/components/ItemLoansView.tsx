@@ -14,9 +14,11 @@ import {
   AssetCondition,
   ItemLoan,
   ItemLoanStatus,
+  LabConfig,
   UniversalPrintDocument,
 } from '../types';
 import { formatIndoDateFull, getTodayISO } from '../utils/dateUtils';
+import { buildUnifiedSchoolInventory } from '../utils/inventoryIntegration';
 import {
   exportGenericExcel,
   generateLoanTransactionNo,
@@ -26,6 +28,7 @@ import { ReportActionBar } from './ReportActionBar';
 
 interface ItemLoansViewProps {
   appData: AppData;
+  labs: LabConfig[];
   activeOfficer: string;
   onCreateLoan: (
     payload: Omit<ItemLoan, 'id' | 'transactionNo' | 'createdAt' | 'updatedAt'>
@@ -55,6 +58,7 @@ const LOAN_STATUS_STYLE: Record<ItemLoanStatus, string> = {
 
 export function ItemLoansView({
   appData,
+  labs,
   activeOfficer,
   onCreateLoan,
   onUpdateLoanStatus,
@@ -66,13 +70,23 @@ export function ItemLoansView({
 }: ItemLoansViewProps) {
   const [showForm, setShowForm] = useState(false);
 
+  const unifiedItems = useMemo(
+    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: false }),
+    [appData, labs]
+  );
+
   // Create form state
   const [borrowerName, setBorrowerName] = useState('');
   const [borrowerIdNo, setBorrowerIdNo] = useState('');
   const [borrowerRole, setBorrowerRole] = useState('');
-  const [selectedItemId, setSelectedItemId] = useState(
-    appData.schoolInventory[0]?.id || ''
-  );
+  const [selectedItemId, setSelectedItemId] = useState('');
+  const resolvedSelectedItemId = useMemo(() => {
+    if (selectedItemId && unifiedItems.some((i) => i.id === selectedItemId)) {
+      return selectedItemId;
+    }
+    return unifiedItems[0]?.id || '';
+  }, [selectedItemId, unifiedItems]);
+
   const [qty, setQty] = useState(1);
   const [borrowDate, setBorrowDate] = useState(getTodayISO());
   const [plannedReturnDate, setPlannedReturnDate] = useState(getTodayISO());
@@ -101,8 +115,8 @@ export function ItemLoansView({
   );
 
   const selectedItem = useMemo(
-    () => appData.schoolInventory.find((i) => i.id === selectedItemId) || null,
-    [appData.schoolInventory, selectedItemId]
+    () => unifiedItems.find((i) => i.id === resolvedSelectedItemId) || null,
+    [unifiedItems, resolvedSelectedItemId]
   );
 
   const selectedItemAvailable = selectedItem
@@ -183,7 +197,7 @@ export function ItemLoansView({
   };
 
   const handleApprove = (loan: ItemLoan) => {
-    const item = appData.schoolInventory.find((i) => i.id === loan.itemId);
+    const item = unifiedItems.find((i) => i.id === loan.itemId);
     if (!item) {
       onNotify('Barang tidak ditemukan di inventaris.', 'error');
       return;
@@ -333,10 +347,11 @@ export function ItemLoansView({
             </div>
           </div>
 
-          {appData.schoolInventory.length === 0 ? (
+          {unifiedItems.length === 0 ? (
             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-              Belum ada barang di <strong>Inventaris Sekolah</strong>. Silakan tambahkan barang di
-              menu Inventaris Sekolah terlebih dahulu agar dapat dipinjam.
+              Belum ada barang di <strong>Inventaris Sekolah</strong> atau{' '}
+              <strong>Laboratorium Komputer</strong>. Silakan tambahkan barang terlebih dahulu agar
+              dapat dipinjam.
             </div>
           ) : (
             <>
@@ -386,16 +401,16 @@ export function ItemLoansView({
                     Barang yang Dipinjam *
                   </label>
                   <select
-                    value={selectedItemId}
+                    value={resolvedSelectedItemId}
                     onChange={(e) => setSelectedItemId(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold bg-slate-50 focus:bg-white"
                   >
-                    {appData.schoolInventory.map((item) => {
+                    {unifiedItems.map((item) => {
                       const avail = getAvailableQtyForItem(item, appData.itemLoans);
                       return (
                         <option key={item.id} value={item.id}>
-                          {item.code} — {item.name} (Tersedia: {avail} {item.unit} · Kondisi:{' '}
-                          {item.condition})
+                          {item.code} — {item.name} [{item.location}] · Tersedia: {avail}{' '}
+                          {item.unit} ({item.condition})
                         </option>
                       );
                     })}

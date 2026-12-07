@@ -108,6 +108,16 @@ import {
 } from './types';
 import { detectSemester, formatIndoDateFull, getTodayISO } from './utils/dateUtils';
 import {
+  buildUnifiedSchoolInventory,
+  isLabUnitArchived,
+  mapCategoryToLabDeviceType,
+  mapLabDeviceTypeToCategory,
+  mapLabIdToLocationName,
+  mapLocationNameToLabId,
+  reconcileLabUnitsWithCounts,
+  syncLabUnitsFromInspectionSession,
+} from './utils/inventoryIntegration';
+import {
   buildInitialLabUnits,
   buildLabsWithCounts,
   clearAuth,
@@ -188,6 +198,9 @@ export default function App() {
   cloudAccessRef.current = cloudAccess;
   const cloudConfigExistsRef = useRef<boolean | null>(cloudConfigExists);
   cloudConfigExistsRef.current = cloudConfigExists;
+  const cloudConfiguredLabCountsRef = useRef<Record<LabId, number> | null>(null);
+  const rawCloudLabUnitsRef = useRef<LabDeviceUnit[] | null>(null);
+  const autoBackfillKeyRef = useRef<string | null>(null);
   const pendingOfficerOverrideRef = useRef<string | null>(null);
   const syncTrackerRef = useRef<RemoteSyncTracker>(createEmptySyncTracker());
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -351,6 +364,9 @@ export default function App() {
         setCloudListenerError(null);
         setStaffInvites([]);
         setStaffAccounts([]);
+        cloudConfiguredLabCountsRef.current = null;
+        rawCloudLabUnitsRef.current = null;
+        autoBackfillKeyRef.current = null;
         syncTrackerRef.current = createEmptySyncTracker();
         setAuth((prev) => {
           if (prev?.isCloudAuth) {
@@ -421,6 +437,9 @@ export default function App() {
 
     setCloudSyncReady(false);
     setCloudListenerError(null);
+    cloudConfiguredLabCountsRef.current = null;
+    rawCloudLabUnitsRef.current = null;
+    autoBackfillKeyRef.current = null;
 
     const applyRemoteUpdate = (mutator: (prev: AppData) => AppData) => {
       setAppData((prev) => {
@@ -438,22 +457,49 @@ export default function App() {
       onConfigSnapshot: (exists, partial) => {
         setCloudConfigExists(exists);
         cloudConfigExistsRef.current = exists;
+        if (exists && partial?.labCounts) {
+          cloudConfiguredLabCountsRef.current = { ...partial.labCounts };
+        } else if (!exists) {
+          cloudConfiguredLabCountsRef.current = null;
+        }
         if (exists && partial) {
-          applyRemoteUpdate((prev) => ({
-            ...prev,
-            ...partial,
-          }));
+          applyRemoteUpdate((prev) => {
+            const targetCounts = partial.labCounts || prev.labCounts;
+            const rawUnits = rawCloudLabUnitsRef.current;
+            if (rawUnits !== null) {
+              const reconciled = reconcileLabUnitsWithCounts(
+                rawUnits,
+                targetCounts,
+                prev.inventoryLogs
+              );
+              return {
+                ...prev,
+                ...partial,
+                labUnits: reconciled,
+                labCounts: computeLabCountsFromUnits(reconciled, targetCounts),
+              };
+            }
+            return {
+              ...prev,
+              ...partial,
+            };
+          });
         }
       },
       onLabUnitsSnapshot: (units) => {
-        applyRemoteUpdate((prev) => ({
-          ...prev,
-          labUnits: units,
-          labCounts:
-            units.length > 0 || cloudConfigExistsRef.current
-              ? computeLabCountsFromUnits(units, prev.labCounts)
-              : prev.labCounts,
-        }));
+        rawCloudLabUnitsRef.current = units;
+        applyRemoteUpdate((prev) => {
+          const refCounts = cloudConfiguredLabCountsRef.current || prev.labCounts;
+          const reconciled = reconcileLabUnitsWithCounts(units, refCounts, prev.inventoryLogs);
+          return {
+            ...prev,
+            labUnits: reconciled,
+            labCounts:
+              reconciled.length > 0 || cloudConfigExistsRef.current
+                ? computeLabCountsFromUnits(reconciled, refCounts)
+                : prev.labCounts,
+          };
+        });
       },
       onSessionsSnapshot: (sessions) => {
         applyRemoteUpdate((prev) => ({ ...prev, sessions }));
@@ -462,7 +508,25 @@ export default function App() {
         applyRemoteUpdate((prev) => ({ ...prev, schoolInventory }));
       },
       onInventoryLogsSnapshot: (inventoryLogs) => {
-        applyRemoteUpdate((prev) => ({ ...prev, inventoryLogs }));
+        applyRemoteUpdate((prev) => {
+          if (rawCloudLabUnitsRef.current !== null) {
+            const refCounts = cloudConfiguredLabCountsRef.current || prev.labCounts;
+            const reconciled = reconcileLabUnitsWithCounts(
+              rawCloudLabUnitsRef.current,
+              refCounts,
+              inventoryLogs
+            );
+            if (reconciled.length > prev.labUnits.length) {
+              return {
+                ...prev,
+                inventoryLogs,
+                labUnits: reconciled,
+                labCounts: computeLabCountsFromUnits(reconciled, refCounts),
+              };
+            }
+          }
+          return { ...prev, inventoryLogs };
+        });
       },
       onInventoryHistorySnapshot: (inventoryHistory) => {
         applyRemoteUpdate((prev) => ({ ...prev, inventoryHistory }));
@@ -491,6 +555,63 @@ export default function App() {
       unsubscribe();
     };
   }, [firebaseReady, activeCloudUid, activeCloudAuthorized, auth?.isCloudAuth]);
+
+  // One-time cloud backfill if app_config/main or legacy inventory_logs exist while lab_units in Firestore is missing baseline unit docs
+  useEffect(() => {
+    if (
+      !auth?.isCloudAuth ||
+      !cloudSyncReady ||
+      cloudConfigExists !== true ||
+      auth.role === 'Viewer' ||
+      !activeCloudUid ||
+      !activeCloudAuthorized
+    ) {
+      return;
+    }
+
+    const rawUnits = rawCloudLabUnitsRef.current;
+    if (rawUnits === null) return;
+
+    const trackedCount = syncTrackerRef.current.labUnits.size;
+    const refCounts = cloudConfiguredLabCountsRef.current || appData.labCounts;
+    const reconciled = reconcileLabUnitsWithCounts(rawUnits, refCounts, appData.inventoryLogs);
+    const hasUntrackedReconciled = reconciled.some((u) => !syncTrackerRef.current.labUnits.has(u.id));
+
+    if (!hasUntrackedReconciled || reconciled.length <= trackedCount) {
+      return;
+    }
+
+    const backfillKey = `${activeCloudUid}:${trackedCount}:${reconciled.length}`;
+    if (autoBackfillKeyRef.current === backfillKey) return;
+    autoBackfillKeyRef.current = backfillKey;
+
+    void persistAppData((prev) => {
+      const latestRaw = rawCloudLabUnitsRef.current || [];
+      const latestCounts = cloudConfiguredLabCountsRef.current || prev.labCounts;
+      const latestReconciled = reconcileLabUnitsWithCounts(
+        latestRaw,
+        latestCounts,
+        prev.inventoryLogs
+      );
+      const needsSync = latestReconciled.some((u) => !syncTrackerRef.current.labUnits.has(u.id));
+      if (!needsSync) return prev;
+      return {
+        ...prev,
+        labUnits: latestReconciled,
+        labCounts: computeLabCountsFromUnits(latestReconciled, latestCounts),
+      };
+    });
+  }, [
+    auth?.isCloudAuth,
+    auth?.role,
+    cloudSyncReady,
+    cloudConfigExists,
+    activeCloudUid,
+    activeCloudAuthorized,
+    appData.labUnits.length,
+    appData.inventoryLogs.length,
+    persistAppData,
+  ]);
 
   // Same-browser cross-tab storage fallback only for Offline Mode Lokal
   useEffect(() => {
@@ -539,9 +660,8 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const qrCode = params.get('qr');
     if (!qrCode) return;
-    const match = appData.schoolInventory.find(
-      (i) => i.code.toLowerCase() === qrCode.trim().toLowerCase()
-    );
+    const unified = buildUnifiedSchoolInventory(appData, labs, { includeArchived: true });
+    const match = unified.find((i) => i.code.toLowerCase() === qrCode.trim().toLowerCase());
     if (match) {
       setActiveView((current) => {
         if (current !== 'school-inventory') {
@@ -556,7 +676,7 @@ export default function App() {
     }
     const cleanUrl = `${window.location.pathname}${window.location.hash}`;
     window.history.replaceState({}, '', cleanUrl);
-  }, [auth, appData.schoolInventory, notify]);
+  }, [auth, appData, labs, notify]);
 
   // Trigger window.print() after PrintArea updates in DOM
   useEffect(() => {
@@ -798,13 +918,34 @@ export default function App() {
   };
 
   const handleSaveInspectionSession = (session: InspectionSession): Promise<boolean> => {
-    return persistAppData((prev) => ({
-      ...prev,
-      sessions: {
-        ...prev.sessions,
-        [session.sessionKey]: JSON.parse(JSON.stringify(session)),
-      },
-    }));
+    const now = new Date().toISOString();
+    return persistAppData((prev) => {
+      const clonedSession: InspectionSession = JSON.parse(JSON.stringify(session));
+      const { nextUnits, conditionLogs } = syncLabUnitsFromInspectionSession(
+        prev.labUnits,
+        clonedSession,
+        labs,
+        now
+      );
+      const nextCounts =
+        nextUnits !== prev.labUnits
+          ? computeLabCountsFromUnits(nextUnits, prev.labCounts)
+          : prev.labCounts;
+
+      return {
+        ...prev,
+        sessions: {
+          ...prev.sessions,
+          [clonedSession.sessionKey]: clonedSession,
+        },
+        labUnits: nextUnits,
+        labCounts: nextCounts,
+        inventoryHistory:
+          conditionLogs.length > 0
+            ? [...prev.inventoryHistory, ...conditionLogs]
+            : prev.inventoryHistory,
+      };
+    });
   };
 
   const handleDeleteSession = (sessionKey: string) => {
@@ -880,6 +1021,7 @@ export default function App() {
               : `Perangkat ${deviceType}`),
           condition: 'Baik',
           unitStatus: 'Aktif',
+          purchaseDate: dateStr,
           notes: cleanReason,
           createdAt: now,
           updatedAt: now,
@@ -932,11 +1074,25 @@ export default function App() {
         createdAt: now,
       };
 
+      const histLogs: InventoryChangeLog[] = createdUnits.map((u, idx) => ({
+        id: `hist_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        itemId: u.id,
+        itemCode: u.code,
+        itemName: u.name,
+        action: 'Tambah',
+        newCondition: u.condition,
+        location: lab.shortName,
+        officer,
+        notes: `Penambahan unit lab (${u.deviceType}) · ${cleanReason}`,
+        changedAt: now,
+      }));
+
       return {
         ...prev,
         labCounts: nextLabCounts,
         labUnits: nextUnits,
         inventoryLogs: [...prev.inventoryLogs, newLog],
+        inventoryHistory: [...prev.inventoryHistory, ...histLogs],
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
     },
@@ -1008,6 +1164,7 @@ export default function App() {
             specs: 'Paket PC Standar (CPU, Monitor, Mouse, Keyboard, Kabel)',
             condition: 'Baik',
             unitStatus: 'Aktif',
+            purchaseDate: dateStr,
             notes: cleanReason,
             createdAt: now,
             updatedAt: now,
@@ -1306,13 +1463,41 @@ export default function App() {
   };
 
   const handleUpdateLabUnit = (updatedUnit: LabDeviceUnit) => {
+    const officer = auth?.officerName || 'Petugas Labkom';
+    const now = new Date().toISOString();
     void persistAppData(
-      (prev) => ({
-        ...prev,
-        labUnits: prev.labUnits.map((u) =>
-          u.id === updatedUnit.id ? { ...updatedUnit, updatedAt: new Date().toISOString() } : u
-        ),
-      }),
+      (prev) => {
+        const previous = prev.labUnits.find((u) => u.id === updatedUnit.id);
+        const nextUnits = prev.labUnits.map((u) =>
+          u.id === updatedUnit.id ? { ...updatedUnit, updatedAt: now } : u
+        );
+        const nextCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+        const nextHistory = [...prev.inventoryHistory];
+        if (previous) {
+          const condChanged = previous.condition !== updatedUnit.condition;
+          nextHistory.push({
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: updatedUnit.id,
+            itemCode: updatedUnit.code,
+            itemName: updatedUnit.name,
+            action: condChanged ? 'Perubahan Kondisi' : 'Edit',
+            previousCondition: previous.condition,
+            newCondition: updatedUnit.condition,
+            location: mapLabIdToLocationName(updatedUnit.labId, labs),
+            officer,
+            notes: condChanged
+              ? `Kondisi diperbarui dari ${previous.condition} menjadi ${updatedUnit.condition}`
+              : `Perubahan identitas perangkat lab (${updatedUnit.name})`,
+            changedAt: now,
+          });
+        }
+        return {
+          ...prev,
+          labUnits: nextUnits,
+          labCounts: nextCounts,
+          inventoryHistory: nextHistory,
+        };
+      },
       {
         successMessage: `Identitas perangkat ${updatedUnit.code} berhasil diperbarui.`,
         successType: 'success',
@@ -1412,15 +1597,35 @@ export default function App() {
     }
     const targetUnit = appData.labUnits.find((u) => u.id === unitId);
     if (!targetUnit) return;
+    const borrowed = getBorrowedQtyForItem(appData.itemLoans, unitId);
+    if (borrowed > 0) {
+      notify(
+        `Perangkat ${targetUnit.code} sedang dipinjam (${borrowed} unit) dan tidak dapat dinonaktifkan.`,
+        'error'
+      );
+      return;
+    }
     const srcLab = labs.find((l) => l.id === targetUnit.labId);
     const now = new Date().toISOString();
 
     void persistAppData(
       (prev) => {
         const prevCount = prev.labUnits.filter(
-          (u) => u.labId === targetUnit.labId && u.deviceType === targetUnit.deviceType
+          (u) =>
+            u.labId === targetUnit.labId &&
+            u.deviceType === targetUnit.deviceType &&
+            !isLabUnitArchived(u)
         ).length;
-        const nextUnits = prev.labUnits.filter((u) => u.id !== unitId);
+        const nextUnits = prev.labUnits.map((u) =>
+          u.id === unitId
+            ? {
+                ...u,
+                unitStatus: 'Dihapus dari inventaris' as LabDeviceStatus,
+                notes: `${cleanReason} (Diarsipkan dari inventaris aktif)`,
+                updatedAt: now,
+              }
+            : u
+        );
         const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
 
         const qtyLog: InventoryQuantityChangeLog = {
@@ -1440,15 +1645,29 @@ export default function App() {
           createdAt: now,
         };
 
+        const histLog: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: targetUnit.id,
+          itemCode: targetUnit.code,
+          itemName: targetUnit.name,
+          action: 'Hapus',
+          previousCondition: targetUnit.condition,
+          location: srcLab?.shortName || targetUnit.labId,
+          officer,
+          notes: `Perangkat diarsipkan / dikeluarkan dari inventaris aktif · ${cleanReason}`,
+          changedAt: now,
+        };
+
         return {
           ...prev,
           labUnits: nextUnits,
           labCounts: nextLabCounts,
+          inventoryHistory: [...prev.inventoryHistory, histLog],
           quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
         };
       },
       {
-        successMessage: `Perangkat ${targetUnit.code} berhasil dihapus dari inventaris lab.`,
+        successMessage: `Perangkat ${targetUnit.code} diarsipkan dari inventaris aktif (riwayat tetap tersimpan).`,
         successType: 'info',
       }
     );
@@ -1464,7 +1683,7 @@ export default function App() {
     );
   };
 
-  // School Inventory handlers
+  // School Inventory handlers (Bidirectional sync with Lab Komputer units)
   const handleSaveSchoolItem = (
     itemData: Omit<SchoolInventoryItem, 'id' | 'code' | 'createdAt' | 'updatedAt' | 'createdBy'>,
     editingId?: string
@@ -1486,6 +1705,69 @@ export default function App() {
 
     persistAppData((prev) => {
       if (editingId) {
+        const existingLabUnit = prev.labUnits.find((u) => u.id === editingId);
+        if (existingLabUnit) {
+          const prevLoc = mapLabIdToLocationName(existingLabUnit.labId, labs);
+          const mappedLabId = mapLocationNameToLabId(itemData.location, labs);
+          const nextDeviceType = mapCategoryToLabDeviceType(
+            itemData.category,
+            existingLabUnit.deviceType
+          );
+          const movedOutsideLab = mappedLabId === null;
+          const nextLabId = mappedLabId || existingLabUnit.labId;
+          const nextUnitStatus: LabDeviceStatus = movedOutsideLab
+            ? 'Dipindahkan'
+            : existingLabUnit.unitStatus === 'Dipindahkan'
+              ? 'Aktif'
+              : existingLabUnit.unitStatus || 'Aktif';
+
+          const updatedUnit: LabDeviceUnit = {
+            ...existingLabUnit,
+            name: itemData.name,
+            deviceType: nextDeviceType,
+            labId: nextLabId,
+            brand: itemData.brand,
+            model: itemData.model,
+            serialNumber: itemData.serialNumber,
+            purchaseDate: itemData.purchaseDate || existingLabUnit.purchaseDate,
+            condition: itemData.condition,
+            unitStatus: nextUnitStatus,
+            notes: movedOutsideLab
+              ? `${itemData.notes ? `${itemData.notes} · ` : ''}Dipindahkan ke ${itemData.location}`
+              : itemData.notes,
+            updatedAt: now,
+          };
+
+          const nextUnits = prev.labUnits.map((u) => (u.id === editingId ? updatedUnit : u));
+          const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+          const conditionChanged = existingLabUnit.condition !== itemData.condition;
+          const log: InventoryChangeLog = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: existingLabUnit.id,
+            itemCode: existingLabUnit.code,
+            itemName: updatedUnit.name,
+            action: conditionChanged ? 'Perubahan Kondisi' : 'Edit',
+            previousCondition: existingLabUnit.condition,
+            newCondition: itemData.condition,
+            location:
+              prevLoc !== itemData.location
+                ? `${prevLoc} → ${itemData.location}`
+                : itemData.location,
+            officer,
+            notes: conditionChanged
+              ? `Edit via Inventaris Sekolah & kondisi diubah: ${existingLabUnit.condition} → ${itemData.condition}`
+              : `Pembaruan data unit lab via Inventaris Sekolah (${itemData.location})`,
+            changedAt: now,
+          };
+
+          return {
+            ...prev,
+            labUnits: nextUnits,
+            labCounts: nextLabCounts,
+            inventoryHistory: [...prev.inventoryHistory, log],
+          };
+        }
+
         const existing = prev.schoolInventory.find((i) => i.id === editingId);
         if (!existing) return prev;
         const updatedItem: SchoolInventoryItem = {
@@ -1595,7 +1877,7 @@ export default function App() {
     const borrowed = getBorrowedQtyForItem(appData.itemLoans, itemId);
     if (borrowed > 0) {
       notify(
-        `Barang ini sedang dipinjam (${borrowed} unit) dan tidak dapat dihapus dari inventaris.`,
+        `Barang ini sedang dipinjam (${borrowed} unit) dan tidak dapat diarsipkan / dihapus dari inventaris.`,
         'error'
       );
       return;
@@ -1606,6 +1888,63 @@ export default function App() {
     const todayStr = getTodayISO();
     void persistAppData(
       (prev) => {
+        const labTarget = prev.labUnits.find((u) => u.id === itemId);
+        if (labTarget) {
+          const srcLoc = mapLabIdToLocationName(labTarget.labId, labs);
+          const prevCount = prev.labUnits.filter(
+            (u) =>
+              u.labId === labTarget.labId &&
+              u.deviceType === labTarget.deviceType &&
+              !isLabUnitArchived(u)
+          ).length;
+          const nextUnits = prev.labUnits.map((u) =>
+            u.id === itemId
+              ? {
+                  ...u,
+                  unitStatus: 'Dihapus dari inventaris' as LabDeviceStatus,
+                  notes: 'Diarsipkan / dinonaktifkan melalui Inventaris Sekolah',
+                  updatedAt: now,
+                }
+              : u
+          );
+          const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+          const log: InventoryChangeLog = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: labTarget.id,
+            itemCode: labTarget.code,
+            itemName: labTarget.name,
+            action: 'Hapus',
+            previousCondition: labTarget.condition,
+            location: srcLoc,
+            officer,
+            notes: 'Unit lab diarsipkan / dikeluarkan dari daftar aktif Inventaris Sekolah',
+            changedAt: now,
+          };
+          const qtyLog: InventoryQuantityChangeLog = {
+            id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            targetScope: 'Lab Komputer',
+            itemId: labTarget.id,
+            itemCode: labTarget.code,
+            itemName: `${labTarget.name} (${srcLoc})`,
+            transactionType: 'Penghapusan Unit',
+            location: srcLoc,
+            previousQty: prevCount,
+            deltaQty: -1,
+            finalQty: Math.max(0, prevCount - 1),
+            changeDate: todayStr,
+            reason: 'Diarsipkan dari daftar Inventaris Sekolah',
+            officer,
+            createdAt: now,
+          };
+          return {
+            ...prev,
+            labUnits: nextUnits,
+            labCounts: nextLabCounts,
+            inventoryHistory: [...prev.inventoryHistory, log],
+            quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+          };
+        }
+
         const target = prev.schoolInventory.find((i) => i.id === itemId);
         if (!target) return prev;
         const log: InventoryChangeLog = {
@@ -1617,7 +1956,7 @@ export default function App() {
           previousCondition: target.condition,
           location: target.location,
           officer,
-          notes: 'Barang dihapus dari daftar Inventaris Sekolah',
+          notes: 'Barang diarsipkan / dinonaktifkan dari daftar aktif Inventaris Sekolah',
           changedAt: now,
         };
         const qtyLog: InventoryQuantityChangeLog = {
@@ -1632,18 +1971,122 @@ export default function App() {
           deltaQty: -target.qty,
           finalQty: 0,
           changeDate: todayStr,
-          reason: 'Penghapusan barang dari daftar Inventaris Sekolah',
+          reason: 'Barang diarsipkan dari daftar Inventaris Sekolah',
           officer,
           createdAt: now,
         };
         return {
           ...prev,
-          schoolInventory: prev.schoolInventory.filter((i) => i.id !== itemId),
+          schoolInventory: prev.schoolInventory.map((i) =>
+            i.id === itemId ? { ...i, archived: true, updatedAt: now } : i
+          ),
           inventoryHistory: [...prev.inventoryHistory, log],
           quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
         };
       },
-      { successMessage: 'Barang inventaris berhasil dihapus.', successType: 'info' }
+      {
+        successMessage: 'Barang berhasil diarsipkan (riwayat perubahan & pemeriksaan tetap terjaga).',
+        successType: 'info',
+      }
+    );
+  };
+
+  const handleRestoreSchoolItem = (itemId: string) => {
+    const officer = auth?.officerName || 'Petugas Labkom';
+    const now = new Date().toISOString();
+    const todayStr = getTodayISO();
+
+    void persistAppData(
+      (prev) => {
+        const labTarget = prev.labUnits.find((u) => u.id === itemId);
+        if (labTarget) {
+          const srcLoc = mapLabIdToLocationName(labTarget.labId, labs);
+          const prevCount = prev.labUnits.filter(
+            (u) =>
+              u.labId === labTarget.labId &&
+              u.deviceType === labTarget.deviceType &&
+              !isLabUnitArchived(u)
+          ).length;
+          const nextUnits = prev.labUnits.map((u) =>
+            u.id === itemId
+              ? {
+                  ...u,
+                  unitStatus: 'Aktif' as LabDeviceStatus,
+                  notes: 'Diaktifkan kembali ke inventaris aktif',
+                  updatedAt: now,
+                }
+              : u
+          );
+          const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+          const log: InventoryChangeLog = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: labTarget.id,
+            itemCode: labTarget.code,
+            itemName: labTarget.name,
+            action: 'Edit',
+            previousCondition: labTarget.condition,
+            newCondition: labTarget.condition,
+            location: srcLoc,
+            officer,
+            notes: 'Unit perangkat diaktifkan kembali dari arsip inventaris',
+            changedAt: now,
+          };
+          const qtyLog: InventoryQuantityChangeLog = {
+            id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            targetScope: 'Lab Komputer',
+            itemId: labTarget.id,
+            itemCode: labTarget.code,
+            itemName: `${labTarget.name} (${srcLoc})`,
+            transactionType: 'Penambahan Barang',
+            location: srcLoc,
+            previousQty: prevCount,
+            deltaQty: 1,
+            finalQty: prevCount + 1,
+            changeDate: todayStr,
+            reason: 'Pemulihan unit perangkat dari arsip',
+            officer,
+            createdAt: now,
+          };
+          return {
+            ...prev,
+            labUnits: nextUnits,
+            labCounts: nextLabCounts,
+            inventoryHistory: [...prev.inventoryHistory, log],
+            quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+          };
+        }
+
+        const target = prev.schoolInventory.find((i) => i.id === itemId);
+        if (!target) return prev;
+        const nextSchool = prev.schoolInventory.map((i) => {
+          if (i.id !== itemId) return i;
+          const rest = { ...i, updatedAt: now };
+          delete rest.archived;
+          return rest;
+        });
+        const log: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: target.id,
+          itemCode: target.code,
+          itemName: target.name,
+          action: 'Edit',
+          previousCondition: target.condition,
+          newCondition: target.condition,
+          location: target.location,
+          officer,
+          notes: 'Barang diaktifkan kembali dari arsip inventaris sekolah',
+          changedAt: now,
+        };
+        return {
+          ...prev,
+          schoolInventory: nextSchool,
+          inventoryHistory: [...prev.inventoryHistory, log],
+        };
+      },
+      {
+        successMessage: 'Barang berhasil dipulihkan ke daftar inventaris aktif.',
+        successType: 'success',
+      }
     );
   };
 
@@ -1655,8 +2098,10 @@ export default function App() {
     officer: string;
   }) => {
     const { itemId, newQty, changeDate, reason, officer } = payload;
-    const target = appData.schoolInventory.find((i) => i.id === itemId);
-    if (!target) return;
+    const labUnitTarget = appData.labUnits.find((u) => u.id === itemId);
+    const schoolTarget = appData.schoolInventory.find((i) => i.id === itemId);
+    if (!labUnitTarget && !schoolTarget) return;
+
     if (!Number.isInteger(newQty) || newQty < 0) {
       notify('Jumlah barang tidak boleh bernilai negatif.', 'error');
       return;
@@ -1664,7 +2109,7 @@ export default function App() {
     const borrowed = getBorrowedQtyForItem(appData.itemLoans, itemId);
     if (newQty < borrowed) {
       notify(
-        `Jumlah tidak boleh kurang dari unit yang sedang dipinjam (${borrowed} ${target.unit}).`,
+        `Jumlah tidak boleh kurang dari unit yang sedang dipinjam (${borrowed} unit).`,
         'error'
       );
       return;
@@ -1674,58 +2119,202 @@ export default function App() {
       notify('Alasan perubahan jumlah wajib diisi.', 'error');
       return;
     }
-    const delta = newQty - target.qty;
+
+    const now = new Date().toISOString();
+
+    if (labUnitTarget) {
+      const currentUnitQty = isLabUnitArchived(labUnitTarget) ? 0 : 1;
+      if (newQty === currentUnitQty) {
+        notify('Jumlah unit tidak mengalami perubahan.', 'info');
+        return;
+      }
+      const labLoc = mapLabIdToLocationName(labUnitTarget.labId, labs);
+
+      persistAppData(
+        (prev) => {
+          const currentUnit = prev.labUnits.find((u) => u.id === itemId);
+          if (!currentUnit) return prev;
+
+          let nextUnits = [...prev.labUnits];
+          const prevSameTypeCount = nextUnits.filter(
+            (u) =>
+              u.labId === currentUnit.labId &&
+              u.deviceType === currentUnit.deviceType &&
+              !isLabUnitArchived(u)
+          ).length;
+
+          if (newQty === 0) {
+            nextUnits = nextUnits.map((u) =>
+              u.id === itemId
+                ? {
+                    ...u,
+                    unitStatus: 'Dihapus dari inventaris' as LabDeviceStatus,
+                    notes: `${cleanReason} (Diarsipkan via Edit Jumlah)`,
+                    updatedAt: now,
+                  }
+                : u
+            );
+          } else {
+            if (isLabUnitArchived(currentUnit)) {
+              nextUnits = nextUnits.map((u) =>
+                u.id === itemId
+                  ? { ...u, unitStatus: 'Aktif' as LabDeviceStatus, updatedAt: now }
+                  : u
+              );
+            }
+            const extraNeeded = isLabUnitArchived(currentUnit) ? newQty - 1 : newQty - 1;
+            let maxUnitNum = nextUnits
+              .filter(
+                (u) => u.labId === currentUnit.labId && u.deviceType === currentUnit.deviceType
+              )
+              .reduce((max, u) => Math.max(max, u.unitNumber), 0);
+
+            for (let i = 0; i < extraNeeded; i++) {
+              maxUnitNum += 1;
+              const code = generateLabUnitCode(
+                currentUnit.labId,
+                currentUnit.deviceType,
+                nextUnits
+              );
+              const unitLabel =
+                currentUnit.deviceType === 'PC'
+                  ? `Komputer PC ${String(maxUnitNum).padStart(2, '0')}`
+                  : `${currentUnit.deviceType} ${String(maxUnitNum).padStart(2, '0')}`;
+              nextUnits.push({
+                id: `unit_${currentUnit.labId}_dup_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+                code,
+                unitNumber: maxUnitNum,
+                name: unitLabel,
+                deviceType: currentUnit.deviceType,
+                labId: currentUnit.labId,
+                brand: currentUnit.brand,
+                model: currentUnit.model,
+                specs: currentUnit.specs,
+                condition: 'Baik',
+                unitStatus: 'Aktif',
+                purchaseDate: changeDate,
+                notes: cleanReason,
+                createdAt: now,
+                updatedAt: now,
+              });
+            }
+          }
+
+          const nextSameTypeCount = nextUnits.filter(
+            (u) =>
+              u.labId === currentUnit.labId &&
+              u.deviceType === currentUnit.deviceType &&
+              !isLabUnitArchived(u)
+          ).length;
+          const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+
+          const qtyLog: InventoryQuantityChangeLog = {
+            id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            targetScope: 'Lab Komputer',
+            itemId: currentUnit.id,
+            itemCode: currentUnit.code,
+            itemName: currentUnit.name,
+            transactionType: 'Penyesuaian Langsung',
+            location: labLoc,
+            previousQty: prevSameTypeCount,
+            deltaQty: nextSameTypeCount - prevSameTypeCount,
+            finalQty: nextSameTypeCount,
+            changeDate,
+            reason: cleanReason,
+            officer,
+            createdAt: now,
+          };
+
+          const histLog: InventoryChangeLog = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: currentUnit.id,
+            itemCode: currentUnit.code,
+            itemName: currentUnit.name,
+            action: newQty === 0 ? 'Hapus' : 'Edit',
+            previousCondition: currentUnit.condition,
+            newCondition: currentUnit.condition,
+            location: labLoc,
+            officer,
+            notes:
+              newQty === 0
+                ? `Unit diarsipkan melalui Inventaris Sekolah. Alasan: ${cleanReason}`
+                : `Penambahan ${newQty - 1} unit sejenis di ${labLoc}. Alasan: ${cleanReason}`,
+            changedAt: now,
+          };
+
+          return {
+            ...prev,
+            labUnits: nextUnits,
+            labCounts: nextLabCounts,
+            inventoryHistory: [...prev.inventoryHistory, histLog],
+            quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+          };
+        },
+        {
+          successMessage:
+            newQty === 0
+              ? `Unit ${labUnitTarget.code} diarsipkan dari ${labLoc}.`
+              : `Jumlah unit ${labUnitTarget.deviceType} di ${labLoc} diperbarui (+${newQty - currentUnitQty} unit baru).`,
+          successType: 'success',
+        }
+      );
+      return;
+    }
+
+    if (!schoolTarget) return;
+    const delta = newQty - schoolTarget.qty;
     if (delta === 0) {
       notify('Jumlah barang tidak mengalami perubahan.', 'info');
       return;
     }
 
-    const now = new Date().toISOString();
-    persistAppData((prev) => {
-      const current = prev.schoolInventory.find((i) => i.id === itemId);
-      if (!current) return prev;
-      const qtyLog: InventoryQuantityChangeLog = {
-        id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        targetScope: 'Inventaris Sekolah',
-        itemId: current.id,
-        itemCode: current.code,
-        itemName: current.name,
-        transactionType: 'Penyesuaian Langsung',
-        location: current.location,
-        previousQty: current.qty,
-        deltaQty: newQty - current.qty,
-        finalQty: newQty,
-        changeDate,
-        reason: cleanReason,
-        officer,
-        createdAt: now,
-      };
-      const histLog: InventoryChangeLog = {
-        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        itemId: current.id,
-        itemCode: current.code,
-        itemName: current.name,
-        action: 'Edit',
-        previousCondition: current.condition,
-        newCondition: current.condition,
-        location: current.location,
-        officer,
-        notes: `Edit jumlah langsung: ${current.qty} → ${newQty} ${current.unit}. Alasan: ${cleanReason}`,
-        changedAt: now,
-      };
-      return {
-        ...prev,
-        schoolInventory: prev.schoolInventory.map((i) =>
-          i.id === itemId ? { ...i, qty: newQty, updatedAt: now } : i
-        ),
-        inventoryHistory: [...prev.inventoryHistory, histLog],
-        quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
-      };
-    },
-    {
-      successMessage: `Jumlah ${target.name} diperbarui dari ${target.qty} menjadi ${newQty} ${target.unit}.`,
-      successType: 'success',
-    });
+    persistAppData(
+      (prev) => {
+        const current = prev.schoolInventory.find((i) => i.id === itemId);
+        if (!current) return prev;
+        const qtyLog: InventoryQuantityChangeLog = {
+          id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          targetScope: 'Inventaris Sekolah',
+          itemId: current.id,
+          itemCode: current.code,
+          itemName: current.name,
+          transactionType: 'Penyesuaian Langsung',
+          location: current.location,
+          previousQty: current.qty,
+          deltaQty: newQty - current.qty,
+          finalQty: newQty,
+          changeDate,
+          reason: cleanReason,
+          officer,
+          createdAt: now,
+        };
+        const histLog: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: current.id,
+          itemCode: current.code,
+          itemName: current.name,
+          action: 'Edit',
+          previousCondition: current.condition,
+          newCondition: current.condition,
+          location: current.location,
+          officer,
+          notes: `Edit jumlah langsung: ${current.qty} → ${newQty} ${current.unit}. Alasan: ${cleanReason}`,
+          changedAt: now,
+        };
+        return {
+          ...prev,
+          schoolInventory: prev.schoolInventory.map((i) =>
+            i.id === itemId ? { ...i, qty: newQty, updatedAt: now } : i
+          ),
+          inventoryHistory: [...prev.inventoryHistory, histLog],
+          quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+        };
+      },
+      {
+        successMessage: `Jumlah ${schoolTarget.name} diperbarui dari ${schoolTarget.qty} menjadi ${newQty} ${schoolTarget.unit}.`,
+        successType: 'success',
+      }
+    );
   };
 
   const handleItemTransaction = (payload: {
@@ -1739,8 +2328,10 @@ export default function App() {
   }) => {
     const { itemId, transactionType, amount, targetLocation, changeDate, reason, officer } =
       payload;
-    const target = appData.schoolInventory.find((i) => i.id === itemId);
-    if (!target) return;
+    const labUnitTarget = appData.labUnits.find((u) => u.id === itemId);
+    const schoolTarget = appData.schoolInventory.find((i) => i.id === itemId);
+    if (!labUnitTarget && !schoolTarget) return;
+
     if (!Number.isInteger(amount) || amount < 1) {
       notify('Jumlah perubahan minimal 1 unit.', 'error');
       return;
@@ -1750,115 +2341,306 @@ export default function App() {
       notify('Alasan perubahan transaksi wajib diisi.', 'error');
       return;
     }
-    const borrowed = getBorrowedQtyForItem(appData.itemLoans, itemId);
-    const availableQty = Math.max(0, target.qty - borrowed);
+
     const isAddition =
       transactionType === 'Barang Masuk' || transactionType === 'Penambahan Barang';
     const isMutation = transactionType === 'Mutasi Antar-Lokasi';
+    const now = new Date().toISOString();
+
+    if (labUnitTarget) {
+      const unitLoc = mapLabIdToLocationName(labUnitTarget.labId, labs);
+      const borrowed = getBorrowedQtyForItem(appData.itemLoans, itemId);
+      const unitActive =
+        !isLabUnitArchived(labUnitTarget) &&
+        labUnitTarget.condition !== 'Tidak Dapat Digunakan' &&
+        labUnitTarget.condition !== 'Dalam Perbaikan';
+      const availableQty = unitActive ? Math.max(0, 1 - borrowed) : 0;
+
+      if (!isAddition && amount > availableQty) {
+        notify(
+          `Unit lab ${labUnitTarget.code} hanya memiliki stok tersedia ${availableQty} unit.`,
+          'error'
+        );
+        return;
+      }
+      if (isMutation && (!targetLocation || targetLocation === unitLoc)) {
+        notify('Lokasi tujuan mutasi harus berbeda dari lokasi asal.', 'error');
+        return;
+      }
+
+      persistAppData(
+        (prev) => {
+          const srcUnit = prev.labUnits.find((u) => u.id === itemId);
+          if (!srcUnit) return prev;
+          let nextUnits = [...prev.labUnits];
+          let nextSchoolInv = [...prev.schoolInventory];
+          const prevSameType = nextUnits.filter(
+            (u) =>
+              u.labId === srcUnit.labId &&
+              u.deviceType === srcUnit.deviceType &&
+              !isLabUnitArchived(u)
+          ).length;
+
+          if (isAddition) {
+            let maxUnitNum = nextUnits
+              .filter((u) => u.labId === srcUnit.labId && u.deviceType === srcUnit.deviceType)
+              .reduce((max, u) => Math.max(max, u.unitNumber), 0);
+            for (let i = 0; i < amount; i++) {
+              maxUnitNum += 1;
+              const code = generateLabUnitCode(srcUnit.labId, srcUnit.deviceType, nextUnits);
+              const unitLabel =
+                srcUnit.deviceType === 'PC'
+                  ? `Komputer PC ${String(maxUnitNum).padStart(2, '0')}`
+                  : `${srcUnit.deviceType} ${String(maxUnitNum).padStart(2, '0')}`;
+              nextUnits.push({
+                id: `unit_${srcUnit.labId}_tx_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+                code,
+                unitNumber: maxUnitNum,
+                name: unitLabel,
+                deviceType: srcUnit.deviceType,
+                labId: srcUnit.labId,
+                brand: srcUnit.brand,
+                model: srcUnit.model,
+                specs: srcUnit.specs,
+                condition: 'Baik',
+                unitStatus: 'Aktif',
+                purchaseDate: changeDate,
+                notes: cleanReason,
+                createdAt: now,
+                updatedAt: now,
+              });
+            }
+          } else if (isMutation && targetLocation) {
+            const dstLabId = mapLocationNameToLabId(targetLocation, labs);
+            if (dstLabId) {
+              const nextUnitNum =
+                nextUnits
+                  .filter((u) => u.labId === dstLabId && u.deviceType === srcUnit.deviceType)
+                  .reduce((m, u) => Math.max(m, u.unitNumber), 0) + 1;
+              nextUnits = nextUnits.map((u) =>
+                u.id === itemId
+                  ? {
+                      ...u,
+                      labId: dstLabId,
+                      unitNumber: nextUnitNum,
+                      notes: `${cleanReason} (Mutasi dari ${unitLoc})`,
+                      updatedAt: now,
+                    }
+                  : u
+              );
+            } else {
+              nextUnits = nextUnits.map((u) =>
+                u.id === itemId
+                  ? {
+                      ...u,
+                      unitStatus: 'Dipindahkan' as LabDeviceStatus,
+                      notes: `${cleanReason} (Dipindah ke ${targetLocation})`,
+                      updatedAt: now,
+                    }
+                  : u
+              );
+              const newCode = generateInventoryCode(nextSchoolInv);
+              nextSchoolInv.push({
+                id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                code: newCode,
+                name: `${srcUnit.name} (${srcUnit.code})`,
+                category: mapLabDeviceTypeToCategory(srcUnit.deviceType, prev.categories),
+                brand: srcUnit.brand || 'Standar Sekolah',
+                model: srcUnit.model || srcUnit.deviceType,
+                serialNumber: srcUnit.serialNumber,
+                qty: 1,
+                unit: 'Unit',
+                purchaseDate: srcUnit.purchaseDate || changeDate,
+                fundingSource: 'Mutasi Lab Komputer',
+                location: targetLocation,
+                condition: srcUnit.condition,
+                notes: `Mutasi dari ${unitLoc} · ${cleanReason}`,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: officer,
+              });
+            }
+          } else {
+            nextUnits = nextUnits.map((u) =>
+              u.id === itemId
+                ? {
+                    ...u,
+                    unitStatus: 'Dihapus dari inventaris' as LabDeviceStatus,
+                    notes: `${cleanReason} (${transactionType})`,
+                    updatedAt: now,
+                  }
+                : u
+            );
+          }
+
+          const nextSameType = nextUnits.filter(
+            (u) =>
+              u.labId === srcUnit.labId &&
+              u.deviceType === srcUnit.deviceType &&
+              !isLabUnitArchived(u)
+          ).length;
+          const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+
+          const qtyLog: InventoryQuantityChangeLog = {
+            id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            targetScope: 'Lab Komputer',
+            itemId: srcUnit.id,
+            itemCode: srcUnit.code,
+            itemName: srcUnit.name,
+            transactionType,
+            location: unitLoc,
+            targetLocation: isMutation ? targetLocation : undefined,
+            previousQty: prevSameType,
+            deltaQty: isAddition ? amount : -amount,
+            finalQty: nextSameType,
+            changeDate,
+            reason: cleanReason,
+            officer,
+            createdAt: now,
+          };
+
+          const histLog: InventoryChangeLog = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: srcUnit.id,
+            itemCode: srcUnit.code,
+            itemName: srcUnit.name,
+            action: 'Edit',
+            previousCondition: srcUnit.condition,
+            newCondition: srcUnit.condition,
+            location: isMutation && targetLocation ? `${unitLoc} → ${targetLocation}` : unitLoc,
+            officer,
+            notes: `${transactionType} (${isAddition ? `+${amount}` : `-${amount}`} Unit) · ${cleanReason}`,
+            changedAt: now,
+          };
+
+          return {
+            ...prev,
+            labUnits: nextUnits,
+            labCounts: nextLabCounts,
+            schoolInventory: nextSchoolInv,
+            inventoryHistory: [...prev.inventoryHistory, histLog],
+            quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+          };
+        },
+        {
+          successMessage: isMutation
+            ? `Mutasi ${labUnitTarget.code} (${labUnitTarget.name}) ke ${targetLocation} berhasil dicatat.`
+            : `Transaksi ${transactionType} untuk ${labUnitTarget.code} berhasil dicatat.`,
+          successType: 'success',
+        }
+      );
+      return;
+    }
+
+    if (!schoolTarget) return;
+    const borrowed = getBorrowedQtyForItem(appData.itemLoans, itemId);
+    const availableQty = Math.max(0, schoolTarget.qty - borrowed);
 
     if (!isAddition && amount > availableQty) {
       notify(
-        `Pengurangan melebihi stok tersedia (${availableQty} ${target.unit}; ${borrowed} sedang dipinjam).`,
+        `Pengurangan melebihi stok tersedia (${availableQty} ${schoolTarget.unit}; ${borrowed} sedang dipinjam).`,
         'error'
       );
       return;
     }
 
-    if (isMutation && (!targetLocation || targetLocation === target.location)) {
+    if (isMutation && (!targetLocation || targetLocation === schoolTarget.location)) {
       notify('Lokasi tujuan mutasi harus berbeda dari lokasi asal.', 'error');
       return;
     }
 
-    const now = new Date().toISOString();
-    persistAppData((prev) => {
-      const source = prev.schoolInventory.find((i) => i.id === itemId);
-      if (!source) return prev;
-      const deltaQty = isAddition ? amount : -amount;
-      const finalQty = Math.max(0, source.qty + deltaQty);
+    persistAppData(
+      (prev) => {
+        const source = prev.schoolInventory.find((i) => i.id === itemId);
+        if (!source) return prev;
+        const deltaQty = isAddition ? amount : -amount;
+        const finalQty = Math.max(0, source.qty + deltaQty);
 
-      let nextInventory = prev.schoolInventory.map((i) =>
-        i.id === itemId ? { ...i, qty: finalQty, updatedAt: now } : i
-      );
-
-      if (isMutation && targetLocation) {
-        const existingDest = nextInventory.find(
-          (i) =>
-            i.id !== source.id &&
-            i.location === targetLocation &&
-            i.name.toLowerCase() === source.name.toLowerCase() &&
-            i.brand.toLowerCase() === source.brand.toLowerCase() &&
-            i.model.toLowerCase() === source.model.toLowerCase() &&
-            i.condition === source.condition
+        let nextInventory = prev.schoolInventory.map((i) =>
+          i.id === itemId ? { ...i, qty: finalQty, updatedAt: now } : i
         );
-        if (existingDest) {
-          nextInventory = nextInventory.map((i) =>
-            i.id === existingDest.id ? { ...i, qty: i.qty + amount, updatedAt: now } : i
+
+        if (isMutation && targetLocation) {
+          const existingDest = nextInventory.find(
+            (i) =>
+              i.id !== source.id &&
+              !i.archived &&
+              i.location === targetLocation &&
+              i.name.toLowerCase() === source.name.toLowerCase() &&
+              i.brand.toLowerCase() === source.brand.toLowerCase() &&
+              i.model.toLowerCase() === source.model.toLowerCase() &&
+              i.condition === source.condition
           );
-        } else {
-          const newCode = generateInventoryCode(nextInventory);
-          const movedItem: SchoolInventoryItem = {
-            ...source,
-            id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            code: newCode,
-            qty: amount,
-            location: targetLocation,
-            notes: `${source.notes ? `${source.notes} · ` : ''}Mutasi dari ${source.location} (${cleanReason})`,
-            createdAt: now,
-            updatedAt: now,
-            createdBy: officer,
-          };
-          nextInventory = [...nextInventory, movedItem];
+          if (existingDest) {
+            nextInventory = nextInventory.map((i) =>
+              i.id === existingDest.id ? { ...i, qty: i.qty + amount, updatedAt: now } : i
+            );
+          } else {
+            const newCode = generateInventoryCode(nextInventory);
+            const movedItem: SchoolInventoryItem = {
+              ...source,
+              id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              code: newCode,
+              qty: amount,
+              location: targetLocation,
+              notes: `${source.notes ? `${source.notes} · ` : ''}Mutasi dari ${source.location} (${cleanReason})`,
+              createdAt: now,
+              updatedAt: now,
+              createdBy: officer,
+            };
+            nextInventory = [...nextInventory, movedItem];
+          }
         }
+
+        const qtyLog: InventoryQuantityChangeLog = {
+          id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          targetScope: 'Inventaris Sekolah',
+          itemId: source.id,
+          itemCode: source.code,
+          itemName: source.name,
+          transactionType,
+          location: source.location,
+          targetLocation: isMutation ? targetLocation : undefined,
+          previousQty: source.qty,
+          deltaQty,
+          finalQty,
+          changeDate,
+          reason: cleanReason,
+          officer,
+          createdAt: now,
+        };
+
+        const histLog: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: source.id,
+          itemCode: source.code,
+          itemName: source.name,
+          action: 'Edit',
+          previousCondition: source.condition,
+          newCondition: source.condition,
+          location:
+            isMutation && targetLocation
+              ? `${source.location} → ${targetLocation}`
+              : source.location,
+          officer,
+          notes: `${transactionType} (${deltaQty > 0 ? `+${deltaQty}` : deltaQty} ${source.unit}) · ${cleanReason}`,
+          changedAt: now,
+        };
+
+        return {
+          ...prev,
+          schoolInventory: nextInventory,
+          inventoryHistory: [...prev.inventoryHistory, histLog],
+          quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+        };
+      },
+      {
+        successMessage: isMutation
+          ? `Mutasi ${amount} ${schoolTarget.unit} ${schoolTarget.name} ke ${targetLocation} berhasil dicatat.`
+          : `Transaksi ${transactionType} untuk ${schoolTarget.name} berhasil dicatat.`,
+        successType: 'success',
       }
-
-      const qtyLog: InventoryQuantityChangeLog = {
-        id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        targetScope: 'Inventaris Sekolah',
-        itemId: source.id,
-        itemCode: source.code,
-        itemName: source.name,
-        transactionType,
-        location: source.location,
-        targetLocation: isMutation ? targetLocation : undefined,
-        previousQty: source.qty,
-        deltaQty,
-        finalQty,
-        changeDate,
-        reason: cleanReason,
-        officer,
-        createdAt: now,
-      };
-
-      const histLog: InventoryChangeLog = {
-        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        itemId: source.id,
-        itemCode: source.code,
-        itemName: source.name,
-        action: 'Edit',
-        previousCondition: source.condition,
-        newCondition: source.condition,
-        location:
-          isMutation && targetLocation
-            ? `${source.location} → ${targetLocation}`
-            : source.location,
-        officer,
-        notes: `${transactionType} (${deltaQty > 0 ? `+${deltaQty}` : deltaQty} ${source.unit}) · ${cleanReason}`,
-        changedAt: now,
-      };
-
-      return {
-        ...prev,
-        schoolInventory: nextInventory,
-        inventoryHistory: [...prev.inventoryHistory, histLog],
-        quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
-      };
-    },
-    {
-      successMessage: isMutation
-        ? `Mutasi ${amount} ${target.unit} ${target.name} ke ${targetLocation} berhasil dicatat.`
-        : `Transaksi ${transactionType} untuk ${target.name} berhasil dicatat.`,
-      successType: 'success',
-    });
+    );
   };
 
   const handleUpdateItemCondition = (payload: {
@@ -1870,6 +2652,39 @@ export default function App() {
   }) => {
     void persistAppData(
       (prev) => {
+        const labTarget = prev.labUnits.find((u) => u.id === payload.itemId);
+        if (labTarget) {
+          const changedAt = `${payload.dateStr}T${new Date().toTimeString().slice(0, 8)}`;
+          const labLoc = mapLabIdToLocationName(labTarget.labId, labs);
+          const log: InventoryChangeLog = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            itemId: labTarget.id,
+            itemCode: labTarget.code,
+            itemName: labTarget.name,
+            action: 'Perubahan Kondisi',
+            previousCondition: labTarget.condition,
+            newCondition: payload.newCondition,
+            location: labLoc,
+            officer: payload.officer,
+            notes: payload.notes || `Kondisi unit lab diperbarui menjadi ${payload.newCondition}`,
+            changedAt,
+          };
+          return {
+            ...prev,
+            labUnits: prev.labUnits.map((u) =>
+              u.id === labTarget.id
+                ? {
+                    ...u,
+                    condition: payload.newCondition,
+                    notes: payload.notes ? `${payload.notes}` : u.notes,
+                    updatedAt: new Date().toISOString(),
+                  }
+                : u
+            ),
+            inventoryHistory: [...prev.inventoryHistory, log],
+          };
+        }
+
         const target = prev.schoolInventory.find((i) => i.id === payload.itemId);
         if (!target) return prev;
         const changedAt = `${payload.dateStr}T${new Date().toTimeString().slice(0, 8)}`;
@@ -1923,14 +2738,23 @@ export default function App() {
           createdAt: now,
           updatedAt: now,
         };
-        const item = prev.schoolInventory.find((i) => i.id === payload.itemId);
+        const schoolItem = prev.schoolInventory.find((i) => i.id === payload.itemId);
+        const labUnit = !schoolItem
+          ? prev.labUnits.find((u) => u.id === payload.itemId)
+          : undefined;
+        const itemLoc = schoolItem
+          ? schoolItem.location
+          : labUnit
+            ? mapLabIdToLocationName(labUnit.labId, labs)
+            : '-';
+
         const log: InventoryChangeLog = {
           id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           itemId: payload.itemId,
           itemCode: payload.itemCode,
           itemName: payload.itemName,
           action: 'Peminjaman',
-          location: item?.location || '-',
+          location: itemLoc,
           officer: payload.servedBy,
           notes: `Dipinjam oleh ${payload.borrowerName} (${payload.qty} unit) · ${txNo}`,
           changedAt: now,
@@ -1987,7 +2811,10 @@ export default function App() {
           updatedAt: now,
         };
 
-        const targetItem = prev.schoolInventory.find((i) => i.id === loan.itemId);
+        const targetSchool = prev.schoolInventory.find((i) => i.id === loan.itemId);
+        const targetLabUnit = !targetSchool
+          ? prev.labUnits.find((u) => u.id === loan.itemId)
+          : undefined;
         const hasDamage = payload.conditionAfter !== 'Baik';
 
         const nextInventory = prev.schoolInventory.map((item) => {
@@ -2003,15 +2830,35 @@ export default function App() {
           };
         });
 
+        const nextLabUnits = prev.labUnits.map((unit) => {
+          if (unit.id !== loan.itemId) return unit;
+          if (!hasDamage) return unit;
+          return {
+            ...unit,
+            condition: payload.conditionAfter,
+            notes: payload.damageNote
+              ? `${unit.notes ? `${unit.notes} | ` : ''}Catatan kembali: ${payload.damageNote}`
+              : unit.notes,
+            updatedAt: now,
+          };
+        });
+
+        const targetLoc = targetSchool
+          ? targetSchool.location
+          : targetLabUnit
+            ? mapLabIdToLocationName(targetLabUnit.labId, labs)
+            : '-';
+
         const log: InventoryChangeLog = {
           id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           itemId: loan.itemId,
           itemCode: loan.itemCode,
           itemName: loan.itemName,
           action: hasDamage ? 'Perubahan Kondisi' : 'Pengembalian',
-          previousCondition: targetItem?.condition || loan.conditionBefore,
+          previousCondition:
+            targetSchool?.condition || targetLabUnit?.condition || loan.conditionBefore,
           newCondition: payload.conditionAfter,
-          location: targetItem?.location || '-',
+          location: targetLoc,
           officer: payload.receivedBy,
           notes: `Dikembalikan oleh ${loan.borrowerName} (${loan.transactionNo})${
             payload.damageNote ? ` · Kerusakan: ${payload.damageNote}` : ''
@@ -2023,6 +2870,7 @@ export default function App() {
           ...prev,
           itemLoans: prev.itemLoans.map((l) => (l.id === loan.id ? updatedLoan : l)),
           schoolInventory: nextInventory,
+          labUnits: nextLabUnits,
           inventoryHistory: [...prev.inventoryHistory, log],
         };
       },
@@ -2090,14 +2938,16 @@ export default function App() {
     persistAppData((prev) => {
       let nextUnits = [...prev.labUnits];
       const labPCs = nextUnits
-        .filter((u) => u.labId === labId && u.deviceType === 'PC')
+        .filter((u) => u.labId === labId && u.deviceType === 'PC' && !isLabUnitArchived(u))
         .sort((a, b) => a.unitNumber - b.unitNumber);
       const prevCount = labPCs.length;
       const delta = updates.count - prevCount;
       const nextQtyLogs = [...prev.quantityChangeLogs];
 
       if (delta > 0) {
-        let maxUnitNum = labPCs.reduce((max, u) => Math.max(max, u.unitNumber), 0);
+        let maxUnitNum = nextUnits
+          .filter((u) => u.labId === labId && u.deviceType === 'PC')
+          .reduce((max, u) => Math.max(max, u.unitNumber), 0);
         for (let i = 0; i < delta; i++) {
           maxUnitNum += 1;
           const code = generateLabUnitCode(labId, 'PC', nextUnits);
@@ -2112,6 +2962,8 @@ export default function App() {
             model: 'Workstation Desktop',
             specs: 'Paket PC Standar (CPU, Monitor, Mouse, Keyboard, Kabel)',
             condition: 'Baik',
+            unitStatus: 'Aktif',
+            purchaseDate: todayStr,
             notes: 'Penyesuaian kapasitas melalui Pengaturan Laboratorium',
             createdAt: now,
             updatedAt: now,
@@ -2119,8 +2971,17 @@ export default function App() {
         }
       } else if (delta < 0) {
         const removeCount = Math.abs(delta);
-        const idsToRemove = new Set(labPCs.slice(-removeCount).map((u) => u.id));
-        nextUnits = nextUnits.filter((u) => !idsToRemove.has(u.id));
+        const idsToArchive = new Set(labPCs.slice(-removeCount).map((u) => u.id));
+        nextUnits = nextUnits.map((u) =>
+          idsToArchive.has(u.id)
+            ? {
+                ...u,
+                unitStatus: 'Dihapus dari inventaris' as LabDeviceStatus,
+                notes: 'Pengurangan kapasitas melalui Pengaturan Laboratorium',
+                updatedAt: now,
+              }
+            : u
+        );
       }
 
       if (delta !== 0) {
@@ -2295,15 +3156,14 @@ export default function App() {
         return Array.from(set);
       };
 
-      const nextUnits =
+      const mergedInvLogs = mergeById(prev.inventoryLogs, incoming.inventoryLogs);
+      const baseUnits =
         Array.isArray(incoming.labUnits) && incoming.labUnits.length > 0
           ? mergeById(prev.labUnits, incoming.labUnits)
           : prev.labUnits;
 
-      const computedCounts =
-        Array.isArray(incoming.labUnits) && incoming.labUnits.length > 0
-          ? computeLabCountsFromUnits(nextUnits, nextLabCounts)
-          : nextLabCounts;
+      const nextUnits = reconcileLabUnitsWithCounts(baseUnits, nextLabCounts, mergedInvLogs);
+      const computedCounts = computeLabCountsFromUnits(nextUnits, nextLabCounts);
 
       return {
         sessions: nextSessions,
@@ -2311,7 +3171,7 @@ export default function App() {
         labStatuses: { ...prev.labStatuses, ...(incoming.labStatuses || {}) },
         labNames: { ...prev.labNames, ...(incoming.labNames || {}) },
         labUnits: nextUnits,
-        inventoryLogs: mergeById(prev.inventoryLogs, incoming.inventoryLogs),
+        inventoryLogs: mergedInvLogs,
         schoolInventory: mergeById(prev.schoolInventory, incoming.schoolInventory),
         inventoryHistory: mergeById(prev.inventoryHistory, incoming.inventoryHistory),
         quantityChangeLogs: mergeById(prev.quantityChangeLogs, incoming.quantityChangeLogs),
@@ -2569,11 +3429,26 @@ export default function App() {
               },
             ];
 
+      let syncedUnits = prev.labUnits;
+      const seededConditionLogs: InventoryChangeLog[] = [];
+      Object.values(nextSessions).forEach((sess) => {
+        const { nextUnits, conditionLogs } = syncLabUnitsFromInspectionSession(
+          syncedUnits,
+          sess,
+          labs,
+          now
+        );
+        syncedUnits = nextUnits;
+        seededConditionLogs.push(...conditionLogs);
+      });
+
       return {
         ...prev,
         sessions: nextSessions,
+        labUnits: syncedUnits,
+        labCounts: computeLabCountsFromUnits(syncedUnits, prev.labCounts),
         schoolInventory: demoItems,
-        inventoryHistory: demoHistory,
+        inventoryHistory: [...demoHistory, ...seededConditionLogs],
         itemLoans: demoItemLoans,
         labLoans: demoLabLoans,
       };
@@ -2617,9 +3492,8 @@ export default function App() {
   };
 
   const handleSelectScannedCode = (code: string) => {
-    const match = appData.schoolInventory.find(
-      (i) => i.code.toLowerCase() === code.trim().toLowerCase()
-    );
+    const unified = buildUnifiedSchoolInventory(appData, labs, { includeArchived: true });
+    const match = unified.find((i) => i.code.toLowerCase() === code.trim().toLowerCase());
     if (match) {
       setQrModalItem(match);
       notify(`Menampilkan detail ${match.code} — ${match.name}`, 'success');
@@ -2981,9 +3855,11 @@ export default function App() {
             {activeView === 'school-inventory' && (
               <SchoolInventoryView
                 appData={appData}
+                labs={labs}
                 activeOfficer={auth.officerName}
                 onSaveItem={handleSaveSchoolItem}
                 onDeleteItem={handleDeleteSchoolItem}
+                onRestoreItem={handleRestoreSchoolItem}
                 onAdjustItemQty={handleAdjustItemQty}
                 onItemTransaction={handleItemTransaction}
                 onAddCategory={handleAddCategory}
@@ -3013,6 +3889,7 @@ export default function App() {
             {activeView === 'item-conditions' && (
               <ItemConditionsView
                 appData={appData}
+                labs={labs}
                 activeOfficer={auth.officerName}
                 onUpdateCondition={handleUpdateItemCondition}
                 onOpenPreview={handleOpenPreview}
@@ -3058,6 +3935,7 @@ export default function App() {
             {activeView === 'item-loans' && (
               <ItemLoansView
                 appData={appData}
+                labs={labs}
                 activeOfficer={auth.officerName}
                 onCreateLoan={handleCreateItemLoan}
                 onUpdateLoanStatus={handleUpdateItemLoanStatus}
