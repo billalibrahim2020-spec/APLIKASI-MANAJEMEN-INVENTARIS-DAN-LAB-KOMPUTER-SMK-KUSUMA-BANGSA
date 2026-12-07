@@ -161,13 +161,73 @@ export function schoolItemToUnifiedItem(item: SchoolInventoryItem): UnifiedSchoo
 export function reconcileLabUnitsWithCounts(
   labUnits: LabDeviceUnit[],
   configuredCounts: Record<LabId, number>,
-  inventoryLogs?: AppData['inventoryLogs']
+  inventoryLogs?: AppData['inventoryLogs'],
+  quantityChangeLogs?: AppData['quantityChangeLogs'],
+  inventoryHistory?: AppData['inventoryHistory']
 ): LabDeviceUnit[] {
   const baseUnits = Array.isArray(labUnits) ? labUnits : [];
   const addedUnits: LabDeviceUnit[] = [];
   const usedCodes = new Set(baseUnits.map((u) => u.code.toLowerCase()));
   const usedIds = new Set(baseUnits.map((u) => u.id));
   const now = new Date().toISOString();
+
+  const getDeviceTypeTag = (deviceType: string) => {
+    const cleanType = deviceType.trim().toLowerCase();
+    if (cleanType === 'pc') return 'PC';
+    if (cleanType === 'monitor') return 'MON';
+    if (cleanType === 'mouse') return 'MSE';
+    if (cleanType === 'keyboard') return 'KBD';
+    if (cleanType === 'cpu') return 'CPU';
+    if (cleanType === 'headset') return 'HST';
+    if (cleanType === 'webcam') return 'WBC';
+    if (cleanType === 'ups') return 'UPS';
+    if (cleanType === 'printer') return 'PRT';
+    if (cleanType === 'proyektor') return 'PRJ';
+    if (cleanType === 'speaker') return 'SPK';
+    return (
+      deviceType
+        .replace(/[^a-zA-Z0-9]/g, '')
+        .slice(0, 3)
+        .toUpperCase() || 'DEV'
+    );
+  };
+
+  const hasDeletionForLab = (labId: LabId, deviceType: string) => {
+    const labNum = labId.replace('lab', '');
+    const labTag = `lab komputer ${labNum}`;
+    const codePrefix = `lab${labNum}-`;
+    const typeLower = deviceType.trim().toLowerCase();
+    const typeCodeSegment = `-${getDeviceTypeTag(deviceType).toLowerCase()}`;
+
+    const matchesEntry = (location: string, itemCode: string, itemName: string) => {
+      const locLower = location.toLowerCase();
+      const codeLower = itemCode.toLowerCase();
+      const nameLower = itemName.toLowerCase();
+      const sameLab = locLower === labTag || codeLower.startsWith(codePrefix);
+      if (!sameLab) return false;
+      if (typeLower === 'pc') {
+        return (
+          codeLower.includes('-pc') ||
+          nameLower.includes('pc') ||
+          nameLower.includes('komputer')
+        );
+      }
+      return nameLower.includes(typeLower) || codeLower.includes(typeCodeSegment);
+    };
+
+    const deletedInQty = (quantityChangeLogs || []).some(
+      (q) =>
+        q.transactionType === 'Penghapusan Unit' &&
+        matchesEntry(q.location, q.itemCode, q.itemName)
+    );
+    if (deletedInQty) return true;
+
+    return (inventoryHistory || []).some(
+      (h) =>
+        h.action === 'Hapus' &&
+        matchesEntry(h.location, h.itemCode, h.itemName)
+    );
+  };
 
   (['lab1', 'lab2', 'lab3', 'lab4', 'lab5'] as LabId[]).forEach((labId) => {
     const labNum = labId.replace('lab', '');
@@ -177,7 +237,7 @@ export function reconcileLabUnitsWithCounts(
     );
     const targetCount = Math.max(0, Math.round(Number(configuredCounts?.[labId]) || 0));
 
-    if (!hasAnyPCDocForLab && targetCount > 0) {
+    if (!hasAnyPCDocForLab && targetCount > 0 && !hasDeletionForLab(labId, 'PC')) {
       for (let i = 1; i <= targetCount; i++) {
         const id = `unit_${labId}_pc_${i}`;
         let code = `LAB${labNum}-PC-${String(i).padStart(3, '0')}`;
@@ -239,35 +299,10 @@ export function reconcileLabUnitsWithCounts(
           u.labId === entry.labId &&
           u.deviceType.toLowerCase() === entry.deviceType.toLowerCase()
       );
-      if (hasAnyOfType) return;
+      if (hasAnyOfType || hasDeletionForLab(entry.labId, entry.deviceType)) return;
 
       const labNum = entry.labId.replace('lab', '');
-      const cleanType = entry.deviceType.toLowerCase();
-      const typeTag =
-        cleanType === 'monitor'
-          ? 'MON'
-          : cleanType === 'mouse'
-            ? 'MSE'
-            : cleanType === 'keyboard'
-              ? 'KBD'
-              : cleanType === 'cpu'
-                ? 'CPU'
-                : cleanType === 'headset'
-                  ? 'HST'
-                  : cleanType === 'webcam'
-                    ? 'WBC'
-                    : cleanType === 'ups'
-                      ? 'UPS'
-                      : cleanType === 'printer'
-                        ? 'PRT'
-                        : cleanType === 'proyektor'
-                          ? 'PRJ'
-                          : cleanType === 'speaker'
-                            ? 'SPK'
-                            : entry.deviceType
-                                .replace(/[^a-zA-Z0-9]/g, '')
-                                .slice(0, 3)
-                                .toUpperCase() || 'DEV';
+      const typeTag = getDeviceTypeTag(entry.deviceType);
       const safeSlug =
         entry.deviceType
           .toLowerCase()

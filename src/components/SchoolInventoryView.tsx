@@ -1,5 +1,4 @@
 import {
-  ArchiveRestore,
   ArrowDownCircle,
   ArrowRightLeft,
   ArrowUpCircle,
@@ -54,7 +53,7 @@ interface SchoolInventoryViewProps {
     editingId?: string
   ) => void;
   onDeleteItem: (itemId: string) => void;
-  onRestoreItem: (itemId: string) => void;
+  onDeleteItems?: (itemIds: string[]) => void;
   onAdjustItemQty: (payload: {
     itemId: string;
     newQty: number;
@@ -103,7 +102,7 @@ export function SchoolInventoryView({
   activeOfficer,
   onSaveItem,
   onDeleteItem,
-  onRestoreItem,
+  onDeleteItems,
   onAdjustItemQty,
   onItemTransaction,
   onAddCategory,
@@ -144,7 +143,6 @@ export function SchoolInventoryView({
   const [filterCat, setFilterCat] = useState('all');
   const [filterLoc, setFilterLoc] = useState('all');
   const [filterCond, setFilterCond] = useState('all');
-  const [showArchived, setShowArchived] = useState(false);
   const [groupByCategory, setGroupByCategory] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -152,13 +150,6 @@ export function SchoolInventoryView({
     () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: false }),
     [appData, labs]
   );
-
-  const allUnifiedItems = useMemo(
-    () => buildUnifiedSchoolInventory(appData, labs, { includeArchived: true }),
-    [appData, labs]
-  );
-
-  const archivedCount = Math.max(0, allUnifiedItems.length - activeUnifiedItems.length);
 
   const locationOptions = useMemo(() => {
     const set = new Set<string>(appData.locations);
@@ -467,8 +458,7 @@ export function SchoolInventoryView({
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const baseList = showArchived ? allUnifiedItems : activeUnifiedItems;
-    return baseList.filter((item) => {
+    return activeUnifiedItems.filter((item) => {
       if (filterCat !== 'all' && item.category !== filterCat) return false;
       if (filterLoc === 'source:school' && item.isLabSynced) return false;
       else if (filterLoc === 'source:lab' && !item.isLabSynced) return false;
@@ -494,15 +484,35 @@ export function SchoolInventoryView({
       }
       return true;
     });
-  }, [
-    activeUnifiedItems,
-    allUnifiedItems,
-    filterCat,
-    filterCond,
-    filterLoc,
-    search,
-    showArchived,
-  ]);
+  }, [activeUnifiedItems, filterCat, filterCond, filterLoc, search]);
+
+  const handleConfirmDeleteSingle = (item: UnifiedSchoolInventoryItem) => {
+    const borrowed = getBorrowedQtyForItem(appData.itemLoans, item.id);
+    if (borrowed > 0) {
+      onNotify(
+        `Barang tidak dapat dihapus karena ${borrowed} unit sedang dipinjam.`,
+        'error'
+      );
+      return;
+    }
+    onConfirmAction({
+      title: 'Hapus Barang Inventaris?',
+      subtitle: `${item.code} · ${item.name} (${item.sourceType})`,
+      message: item.isLabSynced
+        ? 'Perangkat ini akan dihapus permanen dari Inventaris Sekolah dan Inventaris Lab Komputer serta tidak akan ditampilkan lagi di semua perangkat.'
+        : 'Barang ini akan dihapus permanen dari daftar Inventaris Sekolah dan tidak akan ditampilkan lagi di semua perangkat.',
+      confirmText: 'Ya, Hapus Barang',
+      isDanger: true,
+      onConfirm: () => {
+        onDeleteItem(item.id);
+        setSelectedIds((prev) => prev.filter((id) => id !== item.id));
+        if (editingItem?.id === item.id) {
+          resetForm();
+          setShowForm(false);
+        }
+      },
+    });
+  };
 
   const groupedByCat = useMemo(() => {
     const map: Record<string, UnifiedSchoolInventoryItem[]> = {};
@@ -564,7 +574,7 @@ export function SchoolInventoryView({
         br.rusakRingan,
         br.rusakBerat,
         item.location,
-        item.isArchived ? `${item.condition} (Arsip)` : item.condition,
+        item.condition,
         item.notes || '-',
       ];
     });
@@ -635,7 +645,7 @@ export function SchoolInventoryView({
               {conditionStats.totalRecords} data barang aktif ({conditionStats.totalUnits} total
               unit) · Umum Sekolah: <strong>{conditionStats.generalUnitsCount}</strong> · Labkom:{' '}
               <strong>{conditionStats.labUnitsCount}</strong>
-              {selectedIds.length > 0 ? ` · ${selectedIds.length} item dipilih untuk cetak` : ''}
+              {selectedIds.length > 0 ? ` · ${selectedIds.length} item dipilih` : ''}
             </p>
           </div>
 
@@ -646,6 +656,47 @@ export function SchoolInventoryView({
               onDownloadPdf={() => onDirectPrint(buildPrintDocument())}
               onExportExcel={handleExportExcel}
             />
+            {selectedIds.length > 0 && onDeleteItems && (
+              <button
+                type="button"
+                onClick={() => {
+                  const deletableIds = selectedIds.filter(
+                    (id) => getBorrowedQtyForItem(appData.itemLoans, id) === 0
+                  );
+                  const borrowedCount = selectedIds.length - deletableIds.length;
+                  if (deletableIds.length === 0) {
+                    onNotify(
+                      'Semua barang yang dipilih sedang dipinjam sehingga tidak dapat dihapus.',
+                      'error'
+                    );
+                    return;
+                  }
+                  onConfirmAction({
+                    title: `Hapus ${deletableIds.length} Barang Terpilih?`,
+                    subtitle:
+                      borrowedCount > 0
+                        ? `${borrowedCount} barang sedang dipinjam dan akan dilewati`
+                        : 'Penghapusan permanen dari Inventaris Sekolah',
+                    message:
+                      'Barang yang dihapus tidak akan ditampilkan lagi di daftar Inventaris Sekolah dan akan disinkronkan ke seluruh perangkat.',
+                    confirmText: `Ya, Hapus (${deletableIds.length})`,
+                    isDanger: true,
+                    onConfirm: () => {
+                      onDeleteItems(deletableIds);
+                      if (editingItem && deletableIds.includes(editingItem.id)) {
+                        resetForm();
+                        setShowForm(false);
+                      }
+                      setSelectedIds([]);
+                    },
+                  });
+                }}
+                className="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus Terpilih ({selectedIds.length})</span>
+              </button>
+            )}
             {itemsToExportOrPrint.length > 0 && (
               <button
                 type="button"
@@ -1188,17 +1239,6 @@ export function SchoolInventoryView({
             {filteredItems.reduce((s, i) => s + i.qty, 0)} unit aktif)
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            {archivedCount > 0 && (
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-slate-700 font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showArchived}
-                  onChange={(e) => setShowArchived(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-                />
-                <span>Tampilkan Arsip ({archivedCount})</span>
-              </label>
-            )}
             <button
               type="button"
               onClick={() => setGroupByCategory((p) => !p)}
@@ -1252,10 +1292,7 @@ export function SchoolInventoryView({
                       {items.map((item) => {
                         const avail = getAvailableQtyForItem(item, appData.itemLoans);
                         return (
-                          <tr
-                            key={item.id}
-                            className={`hover:bg-slate-50 ${item.isArchived ? 'opacity-60 bg-slate-50/70' : ''}`}
-                          >
+                          <tr key={item.id} className="hover:bg-slate-50">
                             <td className="py-2.5 px-4 font-mono font-bold text-blue-900 whitespace-nowrap">
                               {item.code}
                             </td>
@@ -1293,22 +1330,15 @@ export function SchoolInventoryView({
                               >
                                 {item.condition}
                               </span>
-                              {item.isArchived && (
-                                <span className="ml-1 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
-                                  Arsip
-                                </span>
-                              )}
                             </td>
                             <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
-                              {!item.isArchived && (
-                                <button
-                                  type="button"
-                                  onClick={() => openDirectQtyModal(item)}
-                                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
-                                >
-                                  Edit Jumlah
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => openDirectQtyModal(item)}
+                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                              >
+                                Edit Jumlah
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => onOpenQRModal(item)}
@@ -1316,24 +1346,22 @@ export function SchoolInventoryView({
                               >
                                 Detail/QR
                               </button>
-                              {!item.isArchived ? (
-                                <button
-                                  type="button"
-                                  onClick={() => startEdit(item)}
-                                  className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold"
-                                >
-                                  Edit
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => onRestoreItem(item.id)}
-                                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold inline-flex items-center gap-1"
-                                >
-                                  <ArchiveRestore className="w-3 h-3" />
-                                  <span>Pulihkan</span>
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => startEdit(item)}
+                                className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmDeleteSingle(item)}
+                                className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold inline-flex items-center gap-1"
+                                title="Hapus Barang"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Hapus</span>
+                              </button>
                             </td>
                           </tr>
                         );
@@ -1391,10 +1419,7 @@ export function SchoolInventoryView({
                     const isChecked = selectedIds.includes(item.id);
                     const br = getConditionBreakdown(item);
                     return (
-                      <tr
-                        key={item.id}
-                        className={`hover:bg-slate-50 ${item.isArchived ? 'opacity-65 bg-slate-50/70' : ''}`}
-                      >
+                      <tr key={item.id} className="hover:bg-slate-50">
                         <td className="py-3 px-3">
                           <button
                             type="button"
@@ -1464,34 +1489,25 @@ export function SchoolInventoryView({
                           >
                             {item.condition}
                           </span>
-                          {item.isArchived && (
-                            <div className="text-[10px] font-semibold text-slate-500 mt-0.5">
-                              Diarsipkan ({item.unitStatus || 'Nonaktif'})
-                            </div>
-                          )}
                         </td>
                         <td className="py-3 px-3 text-right space-x-1 whitespace-nowrap">
-                          {!item.isArchived && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openDirectQtyModal(item)}
-                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"
-                                title="Edit Jumlah Langsung"
-                              >
-                                <SlidersHorizontal className="w-3 h-3" />
-                                <span>Jumlah</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openTransactionModal('Mutasi Antar-Lokasi', item)}
-                                className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800"
-                                title="Mutasi Antar-Lokasi"
-                              >
-                                <ArrowRightLeft className="w-3.5 h-3.5 inline" />
-                              </button>
-                            </>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => openDirectQtyModal(item)}
+                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"
+                            title="Edit Jumlah Langsung"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            <span>Jumlah</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openTransactionModal('Mutasi Antar-Lokasi', item)}
+                            className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800"
+                            title="Mutasi Antar-Lokasi"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5 inline" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => onOpenQRModal(item)}
@@ -1500,55 +1516,23 @@ export function SchoolInventoryView({
                           >
                             <Eye className="w-3.5 h-3.5 inline" />
                           </button>
-                          {!item.isArchived ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => startEdit(item)}
-                                className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700"
-                                title="Edit"
-                              >
-                                <Edit3 className="w-3.5 h-3.5 inline" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const borrowed = getBorrowedQtyForItem(appData.itemLoans, item.id);
-                                  if (borrowed > 0) {
-                                    onNotify(
-                                      `Barang tidak dapat diarsipkan karena ${borrowed} unit sedang dipinjam.`,
-                                      'error'
-                                    );
-                                    return;
-                                  }
-                                  onConfirmAction({
-                                    title: 'Arsipkan / Keluarkan Barang Inventaris?',
-                                    subtitle: `${item.code} · ${item.name} (${item.sourceType})`,
-                                    message: item.isLabSynced
-                                      ? 'Perangkat lab ini akan ditandai nonaktif ("Dihapus dari inventaris") dan diarsipkan tanpa menghapus riwayat pemeriksaan maupun riwayat stok.'
-                                      : 'Barang ini akan diarsipkan dari daftar inventaris aktif tanpa menghapus riwayat pemeriksaan maupun perubahan stoknya.',
-                                    confirmText: 'Ya, Arsipkan',
-                                    isDanger: true,
-                                    onConfirm: () => onDeleteItem(item.id),
-                                  });
-                                }}
-                                className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
-                                title="Arsipkan / Hapus dari Inventaris Aktif"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 inline" />
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onRestoreItem(item.id)}
-                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold inline-flex items-center gap-1"
-                              title="Aktifkan Kembali"
-                            >
-                              <ArchiveRestore className="w-3.5 h-3.5" />
-                              <span>Pulihkan</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => startEdit(item)}
+                            className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700"
+                            title="Edit Barang"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 inline" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmDeleteSingle(item)}
+                            className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold inline-flex items-center gap-1"
+                            title="Hapus Barang Permanen"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Hapus</span>
+                          </button>
                         </td>
                       </tr>
                     );
