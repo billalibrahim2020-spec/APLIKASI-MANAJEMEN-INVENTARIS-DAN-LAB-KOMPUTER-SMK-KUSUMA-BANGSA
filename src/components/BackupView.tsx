@@ -12,7 +12,7 @@ import { getTodayISO } from '../utils/dateUtils';
 
 interface BackupViewProps {
   appData: AppData;
-  onRestoreData: (parsedRoot: Partial<AppData>) => number;
+  onRestoreData: (parsedRoot: Partial<AppData>) => Promise<number | null> | number | null;
   onSeedDemoData: () => void;
   onResetAllData: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -64,14 +64,15 @@ export function BackupView({
     }
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
         const parsed = JSON.parse(String(e.target?.result || ''));
         const rootData = parsed.data ? parsed.data : parsed;
         if (!rootData || typeof rootData !== 'object') {
           throw new Error('Format file tidak valid.');
         }
-        const restoredCount = onRestoreData(rootData);
+        const restoredCount = await onRestoreData(rootData);
+        if (restoredCount === null) return;
         setSelectedFile(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
         onNotify(

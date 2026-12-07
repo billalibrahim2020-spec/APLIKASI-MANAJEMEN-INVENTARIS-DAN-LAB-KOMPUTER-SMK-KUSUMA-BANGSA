@@ -54,7 +54,7 @@ interface InspectionViewProps {
   selectedDate: string;
   onChangeLabId: (labId: LabId) => void;
   onChangeDate: (date: string) => void;
-  onSaveSession: (session: InspectionSession) => void;
+  onSaveSession: (session: InspectionSession) => Promise<boolean> | boolean;
   onAddLabDevices: (payload: {
     labId: LabId;
     deviceType: string;
@@ -541,7 +541,7 @@ export function InspectionView({
     onNotify('Mode edit diaktifkan. Silakan perbarui data pemeriksaan.', 'info');
   };
 
-  const handleSave = (targetStatus: SessionStatus) => {
+  const handleSave = async (targetStatus: SessionStatus) => {
     const officer = draft.officer.trim();
     if (!officer) {
       onNotify('Harap isi Nama Petugas Pemeriksa terlebih dahulu.', 'error');
@@ -555,9 +555,10 @@ export function InspectionView({
       status: targetStatus,
       updatedAt: new Date().toISOString(),
     };
-    setDraft(finalSession);
-    onSaveSession(finalSession);
+    const ok = await onSaveSession(finalSession);
+    if (!ok) return;
 
+    setDraft(finalSession);
     if (targetStatus === 'Selesai') {
       onNotify(
         `Pemeriksaan ${finalSession.labShortName} (${formatIndoDateFull(finalSession.date)}) telah SELESAI & dikunci.`,
@@ -578,7 +579,9 @@ export function InspectionView({
       message:
         'Status pemeriksaan akan ditandai sebagai SELESAI dan data akan masuk ke rekap laporan resmi. Anda tetap bisa membukanya kembali lewat tombol Edit Pemeriksaan.',
       confirmText: 'Ya, Selesaikan',
-      onConfirm: () => handleSave('Selesai'),
+      onConfirm: () => {
+        void handleSave('Selesai');
+      },
     });
   };
 

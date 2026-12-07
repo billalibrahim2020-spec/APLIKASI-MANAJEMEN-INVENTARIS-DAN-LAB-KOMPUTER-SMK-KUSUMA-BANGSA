@@ -17,6 +17,7 @@ import {
 
 export const STORAGE_KEY = 'sistem_labkom_data_v1';
 export const AUTH_KEY = 'sistem_labkom_auth_v1';
+export const MIGRATION_DONE_KEY = 'sistem_labkom_migrated_v1';
 
 export const DEFAULT_LAB_COUNTS: Record<LabId, number> = {
   lab1: 20,

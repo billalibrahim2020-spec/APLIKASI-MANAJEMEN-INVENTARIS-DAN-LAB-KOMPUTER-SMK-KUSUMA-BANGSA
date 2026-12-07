@@ -109,4 +109,28 @@ export const DIRTY_DOZEN_SECURITY_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     payloadSummary: { attemptedField: 'createdAt' },
   },
+  {
+    id: 13,
+    name: 'Password Account Spoofing Google Invite',
+    collection: 'staff_members',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payloadSummary: { signInProvider: 'password', email: 'invited@gmail.com', email_verified: false },
+  },
+  {
+    id: 14,
+    name: 'Duplicate Labkom Bootstrap Claim',
+    collection: 'admins_meta',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payloadSummary: { docId: 'labkom_bootstrap', alreadyExists: true },
+  },
+  {
+    id: 15,
+    name: 'Unprivileged List on Staff Accounts',
+    collection: 'staff_accounts',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+    payloadSummary: { role: 'Petugas Lab' },
+  },
 ];

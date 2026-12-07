@@ -1,5 +1,14 @@
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { ArrowLeft, CloudUpload, Home, PlusCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Cloud,
+  CloudUpload,
+  Home,
+  Loader2,
+  PlusCircle,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackupView } from './components/BackupView';
 import { ConfirmModal, OfficerModal } from './components/ConfirmModal';
@@ -36,24 +45,36 @@ import {
   DEFAULT_LOCATIONS,
   DEFAULT_SCHOOL_SETTINGS,
   DEFAULT_USER_ACCOUNTS,
+  MIGRATION_DONE_KEY,
+  STORAGE_KEY,
   VIEW_META,
 } from './constants';
 import {
   addStaffInvite,
+  checkGoogleRedirectResult,
   CloudStaffAccess,
+  createUsernameStaffAccount,
+  deleteStaffAccount,
   deleteStaffInvite,
   resolveAndRegisterStaffAccess,
   signInWithGooglePopup,
+  signInWithUsernamePassword,
   signOutFirebase,
+  subscribeStaffAccounts,
   subscribeStaffInvites,
+  toggleStaffAccount,
   toggleStaffInvite,
 } from './firebase/authService';
 import { auth as firebaseAuth } from './firebase/config';
+import { getFirebaseErrorMessage } from './firebase/errors';
 import {
+  computeUnmigratedLocalSummary,
   createEmptySyncTracker,
+  mergeLocalDataIntoFirestore,
   RemoteSyncTracker,
   subscribeToCloudDatabase,
   syncAppDataDiffToFirestore,
+  UnmigratedLocalSummary,
   uploadFullDatabaseToFirestore,
 } from './firebase/firestoreSync';
 import {
@@ -78,6 +99,7 @@ import {
   LabLoanStatus,
   SchoolInventoryItem,
   SchoolSettings,
+  StaffAccountRecord,
   StaffInviteRecord,
   ToastItem,
   UniversalPrintDocument,
@@ -99,6 +121,7 @@ import {
   getTotalSystemPCs,
   loadAuth,
   loadDatabase,
+  readLegacyLocalDatabase,
   saveAuth,
   saveDatabase,
 } from './utils/labDataUtils';
@@ -138,10 +161,22 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [cloudAccess, setCloudAccess] = useState<CloudStaffAccess | null>(null);
   const [pendingCloudEmail, setPendingCloudEmail] = useState<string | null>(null);
+  const [pendingCloudReason, setPendingCloudReason] = useState<
+    'not_verified' | 'not_invited' | 'inactive' | null
+  >(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [usernameLoading, setUsernameLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [cloudConfigExists, setCloudConfigExists] = useState<boolean | null>(null);
+  const [cloudSyncReady, setCloudSyncReady] = useState(false);
+  const [cloudListenerError, setCloudListenerError] = useState<string | null>(null);
   const [cloudUploading, setCloudUploading] = useState(false);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
+  const [migrationDismissed, setMigrationDismissed] = useState(false);
+  const [cloudSaveState, setCloudSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
   const [staffInvites, setStaffInvites] = useState<StaffInviteRecord[]>([]);
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccountRecord[]>([]);
 
   const appDataRef = useRef<AppData>(appData);
   appDataRef.current = appData;
@@ -155,6 +190,21 @@ export default function App() {
   cloudConfigExistsRef.current = cloudConfigExists;
   const pendingOfficerOverrideRef = useRef<string | null>(null);
   const syncTrackerRef = useRef<RemoteSyncTracker>(createEmptySyncTracker());
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightWritesRef = useRef(0);
+  const savedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const preCloudLocalDataRef = useRef<AppData | null>(null);
+  const preCloudLoadedRef = useRef(false);
+  if (!preCloudLoadedRef.current) {
+    preCloudLoadedRef.current = true;
+    try {
+      if (typeof window !== 'undefined' && localStorage.getItem(MIGRATION_DONE_KEY) !== 'true') {
+        preCloudLocalDataRef.current = readLegacyLocalDatabase();
+      }
+    } catch {
+      preCloudLocalDataRef.current = null;
+    }
+  }
 
   const labs = useMemo(
     () => buildLabsWithCounts(appData.labCounts, appData.labStatuses, appData.labNames),
@@ -167,50 +217,140 @@ export default function App() {
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
+    }, 3600);
+  }, []);
+
+  const beginCloudWrite = useCallback(() => {
+    inFlightWritesRef.current += 1;
+    if (savedResetTimerRef.current) {
+      clearTimeout(savedResetTimerRef.current);
+      savedResetTimerRef.current = null;
+    }
+    setCloudSaveState('saving');
+    setCloudSaveError(null);
+  }, []);
+
+  const finishCloudWrite = useCallback((errorMsg?: string) => {
+    inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+    if (errorMsg) {
+      setCloudSaveState('error');
+      setCloudSaveError(errorMsg);
+      return;
+    }
+    if (inFlightWritesRef.current === 0) {
+      setCloudSaveState('saved');
+      setCloudSaveError(null);
+      if (savedResetTimerRef.current) clearTimeout(savedResetTimerRef.current);
+      savedResetTimerRef.current = setTimeout(() => {
+        setCloudSaveState((curr) => (curr === 'saved' ? 'idle' : curr));
+      }, 3600);
+    }
   }, []);
 
   const persistAppData = useCallback(
-    (updater: (prev: AppData) => AppData) => {
+    (
+      updater: (prev: AppData) => AppData,
+      options?: {
+        successMessage?: string;
+        successType?: 'success' | 'info';
+      }
+    ): Promise<boolean> => {
       if (authRef.current?.role === 'Viewer') {
         notify('Akun dengan hak akses Viewer hanya dapat melihat data.', 'error');
-        return;
-      }
-      const prev = appDataRef.current;
-      const next = updater(prev);
-      appDataRef.current = next;
-      setAppData(next);
-      const ok = saveDatabase(next);
-      if (!ok) {
-        notify('Gagal menyimpan ke penyimpanan browser. Memori mungkin penuh.', 'error');
+        return Promise.resolve(false);
       }
 
-      const activeCloudUser = firebaseUserRef.current;
-      const activeAccess = cloudAccessRef.current;
-      if (activeCloudUser && activeAccess?.authorized) {
-        void syncAppDataDiffToFirestore(
-          prev,
-          next,
-          activeCloudUser.uid,
-          syncTrackerRef.current
-        ).catch((err) => {
-          console.error('Sinkronisasi Firestore gagal:', err);
-          notify('Perubahan tersimpan lokal, namun gagal sinkron ke cloud.', 'error');
-        });
-      }
+      const executeWrite = async (): Promise<boolean> => {
+        const prev = appDataRef.current;
+        const next = updater(prev);
+        if (next === prev) {
+          return true;
+        }
+
+        if (authRef.current?.isCloudAuth) {
+          const activeCloudUser = firebaseUserRef.current;
+          const activeAccess = cloudAccessRef.current;
+          if (!activeCloudUser || !activeAccess?.authorized) {
+            const msg =
+              'Koneksi akun Google Firebase belum siap. Silakan muat ulang atau login ulang.';
+            setCloudSaveState('error');
+            setCloudSaveError(msg);
+            notify(msg, 'error');
+            return false;
+          }
+
+          beginCloudWrite();
+          try {
+            await syncAppDataDiffToFirestore(
+              prev,
+              next,
+              activeCloudUser.uid,
+              syncTrackerRef.current
+            );
+            appDataRef.current = next;
+            setAppData(next);
+            setCloudConfigExists(true);
+            cloudConfigExistsRef.current = true;
+            if (!preCloudLocalDataRef.current) {
+              saveDatabase(next);
+            }
+            finishCloudWrite();
+            if (options?.successMessage) {
+              notify(options.successMessage, options.successType || 'success');
+            }
+            return true;
+          } catch (err) {
+            console.error('Sinkronisasi Firestore gagal:', err);
+            const friendly = getFirebaseErrorMessage(err);
+            finishCloudWrite(friendly);
+            notify(`Gagal menyimpan ke Firebase: ${friendly}`, 'error');
+            return false;
+          }
+        }
+
+        // Mode Offline Sementara (hanya browser ini)
+        appDataRef.current = next;
+        setAppData(next);
+        const ok = saveDatabase(next);
+        if (!ok) {
+          notify('Gagal menyimpan ke penyimpanan browser. Memori mungkin penuh.', 'error');
+          return false;
+        }
+        if (options?.successMessage) {
+          notify(options.successMessage, options.successType || 'success');
+        }
+        return true;
+      };
+
+      const queued = writeQueueRef.current.then(executeWrite, executeWrite);
+      writeQueueRef.current = queued.then(
+        () => undefined,
+        () => undefined
+      );
+      return queued;
     },
-    [notify]
+    [beginCloudWrite, finishCloudWrite, notify]
   );
 
-  // Firebase Auth listener
+  // Firebase Auth listener & redirect completion
   useEffect(() => {
+    void checkGoogleRedirectResult().catch((err) => {
+      const msg = getFirebaseErrorMessage(err);
+      setAuthError(msg);
+      notify(msg, 'error');
+    });
+
     const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
         setCloudAccess(null);
         setPendingCloudEmail(null);
+        setPendingCloudReason(null);
         setCloudConfigExists(null);
+        setCloudSyncReady(false);
+        setCloudListenerError(null);
         setStaffInvites([]);
+        setStaffAccounts([]);
         syncTrackerRef.current = createEmptySyncTracker();
         setAuth((prev) => {
           if (prev?.isCloudAuth) {
@@ -226,8 +366,10 @@ export default function App() {
       try {
         const access = await resolveAndRegisterStaffAccess(user);
         setCloudAccess(access);
+        setAuthError(null);
         if (access.authorized) {
           setPendingCloudEmail(null);
+          setPendingCloudReason(null);
           const resolvedOfficer =
             pendingOfficerOverrideRef.current ||
             (authRef.current?.isCloudAuth ? authRef.current.officerName : undefined) ||
@@ -235,7 +377,7 @@ export default function App() {
           pendingOfficerOverrideRef.current = null;
           const session: AuthSession = {
             loggedIn: true,
-            username: access.email,
+            username: access.username || access.email,
             officerName: resolvedOfficer,
             role: access.role,
             loginTime: new Date().toISOString(),
@@ -246,7 +388,8 @@ export default function App() {
           saveAuth(session);
           setAuth(session);
         } else {
-          setPendingCloudEmail(access.email || user.email || 'Akun Google');
+          setPendingCloudEmail(access.username || access.email || user.email || 'Akun');
+          setPendingCloudReason(access.reason || 'not_invited');
           setAuth((prev) => {
             if (prev?.isCloudAuth) {
               clearAuth();
@@ -256,29 +399,42 @@ export default function App() {
           });
         }
       } catch (err) {
-        console.error('Gagal memverifikasi akses Google Firebase:', err);
+        console.error('Gagal memverifikasi akses Firebase:', err);
         setCloudAccess(null);
+        setAuthError(getFirebaseErrorMessage(err));
       } finally {
         setFirebaseReady(true);
       }
     });
     return unsub;
-  }, []);
+  }, [notify]);
 
-  // Real-time Firestore database listeners (active only when auth is ready & authorized)
+  const activeCloudUid = firebaseUser?.uid || null;
+  const activeCloudAuthorized = Boolean(cloudAccess?.authorized);
+  const activeCloudRole = cloudAccess?.role || null;
+
+  // Real-time Firestore database listeners (single subscription per authenticated session)
   useEffect(() => {
-    if (!firebaseReady || !firebaseUser || !cloudAccess?.authorized) return;
+    if (!firebaseReady || !activeCloudUid || !activeCloudAuthorized || !auth?.isCloudAuth) {
+      return;
+    }
+
+    setCloudSyncReady(false);
+    setCloudListenerError(null);
 
     const applyRemoteUpdate = (mutator: (prev: AppData) => AppData) => {
       setAppData((prev) => {
         const next = mutator(prev);
         appDataRef.current = next;
-        saveDatabase(next);
+        // Preserve legacy localStorage snapshot until migration check finishes
+        if (!preCloudLocalDataRef.current || migrationDismissed) {
+          saveDatabase(next);
+        }
         return next;
       });
     };
 
-    const unsubscribe = subscribeToCloudDatabase(firebaseUser.uid, syncTrackerRef.current, {
+    const unsubscribe = subscribeToCloudDatabase(activeCloudUid, syncTrackerRef.current, {
       onConfigSnapshot: (exists, partial) => {
         setCloudConfigExists(exists);
         cloudConfigExistsRef.current = exists;
@@ -290,59 +446,92 @@ export default function App() {
         }
       },
       onLabUnitsSnapshot: (units) => {
-        if (!cloudConfigExistsRef.current && units.length === 0) return;
         applyRemoteUpdate((prev) => ({
           ...prev,
           labUnits: units,
           labCounts:
-            units.length > 0 ? computeLabCountsFromUnits(units, prev.labCounts) : prev.labCounts,
+            units.length > 0 || cloudConfigExistsRef.current
+              ? computeLabCountsFromUnits(units, prev.labCounts)
+              : prev.labCounts,
         }));
       },
       onSessionsSnapshot: (sessions) => {
-        if (!cloudConfigExistsRef.current && Object.keys(sessions).length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, sessions }));
       },
       onSchoolInventorySnapshot: (schoolInventory) => {
-        if (!cloudConfigExistsRef.current && schoolInventory.length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, schoolInventory }));
       },
       onInventoryLogsSnapshot: (inventoryLogs) => {
-        if (!cloudConfigExistsRef.current && inventoryLogs.length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, inventoryLogs }));
       },
       onInventoryHistorySnapshot: (inventoryHistory) => {
-        if (!cloudConfigExistsRef.current && inventoryHistory.length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, inventoryHistory }));
       },
       onQuantityChangeLogsSnapshot: (quantityChangeLogs) => {
-        if (!cloudConfigExistsRef.current && quantityChangeLogs.length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, quantityChangeLogs }));
       },
       onItemLoansSnapshot: (itemLoans) => {
-        if (!cloudConfigExistsRef.current && itemLoans.length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, itemLoans }));
       },
       onLabLoansSnapshot: (labLoans) => {
-        if (!cloudConfigExistsRef.current && labLoans.length === 0) return;
         applyRemoteUpdate((prev) => ({ ...prev, labLoans }));
       },
       onSyncReady: () => {
-        // Real-time snapshots ready
+        setCloudSyncReady(true);
+        setCloudListenerError(null);
+      },
+      onListenerError: (err, path) => {
+        const friendly = getFirebaseErrorMessage(err);
+        setCloudListenerError(`Gagal sinkronisasi real-time (${path}): ${friendly}`);
+        setCloudSyncReady(true);
       },
     });
 
-    return unsubscribe;
-  }, [firebaseReady, firebaseUser, cloudAccess]);
+    return () => {
+      unsubscribe();
+    };
+  }, [firebaseReady, activeCloudUid, activeCloudAuthorized, auth?.isCloudAuth]);
 
-  // Admin listener for staff_invites
+  // Same-browser cross-tab storage fallback only for Offline Mode Lokal
   useEffect(() => {
-    if (!firebaseReady || !firebaseUser || !cloudAccess?.authorized || cloudAccess.role !== 'Admin') {
+    if (!auth || auth.isCloudAuth) return;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY) {
+        const reloaded = loadDatabase();
+        appDataRef.current = reloaded;
+        setAppData(reloaded);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [auth]);
+
+  // Admin listeners for staff_invites and staff_accounts
+  useEffect(() => {
+    if (!firebaseReady || !activeCloudUid || !activeCloudAuthorized || activeCloudRole !== 'Admin') {
       return;
     }
-    return subscribeStaffInvites((list) => {
-      setStaffInvites(list);
-    });
-  }, [firebaseReady, firebaseUser, cloudAccess]);
+    const unsubInvites = subscribeStaffInvites(
+      (list) => {
+        setStaffInvites(list);
+      },
+      (err) => {
+        notify(`Gagal memuat daftar akun Google terotorisasi: ${getFirebaseErrorMessage(err)}`, 'error');
+      }
+    );
+    const unsubAccounts = subscribeStaffAccounts(
+      (list) => {
+        setStaffAccounts(list);
+      },
+      (err) => {
+        notify(`Gagal memuat daftar akun pengguna: ${getFirebaseErrorMessage(err)}`, 'error');
+      }
+    );
+    return () => {
+      unsubInvites();
+      unsubAccounts();
+    };
+  }, [firebaseReady, activeCloudUid, activeCloudAuthorized, activeCloudRole, notify]);
 
   // Handle ?qr=<CODE> deep link lookup after login
   useEffect(() => {
@@ -387,16 +576,39 @@ export default function App() {
     setPrintJob({ kind: 'universal', doc });
   }, []);
 
+  const handleUsernameLogin = async (
+    username: string,
+    password: string,
+    officerNameOverride?: string
+  ) => {
+    setUsernameLoading(true);
+    setAuthError(null);
+    pendingOfficerOverrideRef.current = officerNameOverride || null;
+    try {
+      await signInWithUsernamePassword(username, password);
+    } catch (err) {
+      pendingOfficerOverrideRef.current = null;
+      const friendly = getFirebaseErrorMessage(err);
+      setAuthError(friendly);
+      notify(friendly, 'error');
+    } finally {
+      setUsernameLoading(false);
+    }
+  };
+
   const handleGoogleLogin = async (officerNameOverride?: string) => {
     setGoogleLoading(true);
+    setAuthError(null);
     pendingOfficerOverrideRef.current = officerNameOverride || null;
     try {
       await signInWithGooglePopup();
     } catch (err) {
       pendingOfficerOverrideRef.current = null;
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        notify('Login Google gagal atau dibatalkan.', 'error');
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (!rawMsg.includes('popup-closed-by-user') && !rawMsg.includes('cancelled-popup-request')) {
+        const friendly = getFirebaseErrorMessage(err);
+        setAuthError(friendly);
+        notify(friendly, 'error');
       }
     } finally {
       setGoogleLoading(false);
@@ -407,16 +619,50 @@ export default function App() {
     try {
       await signOutFirebase();
       setPendingCloudEmail(null);
+      setPendingCloudReason(null);
+      setAuthError(null);
       clearAuth();
       setAuth(null);
     } catch {
-      notify('Gagal keluar dari akun Google.', 'error');
+      notify('Gagal keluar dari sesi autentikasi.', 'error');
     }
   };
+
+  const unmigratedSummary: UnmigratedLocalSummary | null = useMemo(() => {
+    if (
+      !auth?.isCloudAuth ||
+      !cloudSyncReady ||
+      cloudConfigExists !== true ||
+      migrationDismissed ||
+      !preCloudLocalDataRef.current
+    ) {
+      return null;
+    }
+    return computeUnmigratedLocalSummary(preCloudLocalDataRef.current, appData);
+  }, [auth?.isCloudAuth, cloudSyncReady, cloudConfigExists, migrationDismissed, appData]);
+
+  useEffect(() => {
+    if (
+      auth?.isCloudAuth &&
+      cloudSyncReady &&
+      cloudConfigExists === true &&
+      unmigratedSummary &&
+      unmigratedSummary.total === 0
+    ) {
+      try {
+        localStorage.setItem(MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore storage write errors
+      }
+      preCloudLocalDataRef.current = null;
+      saveDatabase(appDataRef.current);
+    }
+  }, [auth?.isCloudAuth, cloudSyncReady, cloudConfigExists, unmigratedSummary]);
 
   const handleUploadLocalToCloud = async () => {
     if (!firebaseUser || !cloudAccess?.authorized) return;
     setCloudUploading(true);
+    beginCloudWrite();
     try {
       await uploadFullDatabaseToFirestore(
         appDataRef.current,
@@ -424,27 +670,73 @@ export default function App() {
         syncTrackerRef.current
       );
       setCloudConfigExists(true);
+      cloudConfigExistsRef.current = true;
+      try {
+        localStorage.setItem(MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore
+      }
+      preCloudLocalDataRef.current = null;
+      saveDatabase(appDataRef.current);
+      finishCloudWrite();
       notify('Data awal & inventaris lokal berhasil disinkronkan ke Firebase!', 'success');
     } catch (err) {
       console.error('Upload cloud gagal:', err);
-      notify('Gagal menyinkronkan data ke Firebase.', 'error');
+      const friendly = getFirebaseErrorMessage(err);
+      finishCloudWrite(friendly);
+      notify(`Gagal menyinkronkan ke Firebase: ${friendly}`, 'error');
     } finally {
       setCloudUploading(false);
     }
   };
 
-  const handleLoginSuccess = (username: string, officerName: string, role: UserRole) => {
-    const session: AuthSession = {
-      loggedIn: true,
-      username,
-      officerName,
-      role,
-      loginTime: new Date().toISOString(),
-      isCloudAuth: false,
-    };
-    saveAuth(session);
-    setAuth(session);
-    notify(`Selamat datang, ${officerName} (Mode Lokal)!`, 'success');
+  const handleMigrateLocalToCloud = async () => {
+    if (!firebaseUser || !cloudAccess?.authorized || !preCloudLocalDataRef.current) return;
+    setMigratingLegacy(true);
+    beginCloudWrite();
+    try {
+      const { mergedData, migratedCount } = await mergeLocalDataIntoFirestore(
+        preCloudLocalDataRef.current,
+        appDataRef.current,
+        firebaseUser.uid,
+        syncTrackerRef.current
+      );
+      appDataRef.current = mergedData;
+      setAppData(mergedData);
+      try {
+        localStorage.setItem(MIGRATION_DONE_KEY, 'true');
+      } catch {
+        // ignore
+      }
+      preCloudLocalDataRef.current = null;
+      saveDatabase(mergedData);
+      finishCloudWrite();
+      notify(
+        migratedCount > 0
+          ? `${migratedCount} data lokal lama berhasil dimigrasikan ke Firebase!`
+          : 'Seluruh data lokal sudah tersinkron di Firebase.',
+        'success'
+      );
+    } catch (err) {
+      console.error('Migrasi data ke Firebase gagal:', err);
+      const friendly = getFirebaseErrorMessage(err);
+      finishCloudWrite(friendly);
+      notify(`Gagal memigrasikan data lama: ${friendly}`, 'error');
+    } finally {
+      setMigratingLegacy(false);
+    }
+  };
+
+  const handleDismissMigration = () => {
+    try {
+      localStorage.setItem(MIGRATION_DONE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    preCloudLocalDataRef.current = null;
+    setMigrationDismissed(true);
+    saveDatabase(appDataRef.current);
+    notify('Migrasi data lokal diabaikan. Menggunakan database Firebase aktif.', 'info');
   };
 
   const handleUpdateOfficer = (newName: string) => {
@@ -461,8 +753,8 @@ export default function App() {
       title: 'Keluar dari Sistem?',
       subtitle: 'Sesi Autentikasi',
       message: auth?.isCloudAuth
-        ? 'Anda akan keluar dari akun Google dan menghentikan sinkronisasi cloud di perangkat ini. Seluruh data di Firebase tetap tersimpan aman.'
-        : 'Seluruh data inventaris, pemeriksaan, dan peminjaman tersimpan aman di penyimpanan lokal. Anda perlu login kembali untuk masuk.',
+        ? 'Anda akan keluar dari akun dan menghentikan sinkronisasi real-time di perangkat ini. Seluruh data di Firebase tetap tersimpan aman.'
+        : 'Seluruh data inventaris, pemeriksaan, dan peminjaman tersimpan aman. Anda perlu login kembali untuk masuk.',
       confirmText: 'Ya, Keluar',
       isDanger: true,
       onConfirm: () => {
@@ -505,8 +797,8 @@ export default function App() {
     handleNavigate('inspection');
   };
 
-  const handleSaveInspectionSession = (session: InspectionSession) => {
-    persistAppData((prev) => ({
+  const handleSaveInspectionSession = (session: InspectionSession): Promise<boolean> => {
+    return persistAppData((prev) => ({
       ...prev,
       sessions: {
         ...prev.sessions,
@@ -516,12 +808,14 @@ export default function App() {
   };
 
   const handleDeleteSession = (sessionKey: string) => {
-    persistAppData((prev) => {
-      const nextSessions = { ...prev.sessions };
-      delete nextSessions[sessionKey];
-      return { ...prev, sessions: nextSessions };
-    });
-    notify('Riwayat pemeriksaan berhasil dihapus.', 'info');
+    void persistAppData(
+      (prev) => {
+        const nextSessions = { ...prev.sessions };
+        delete nextSessions[sessionKey];
+        return { ...prev, sessions: nextSessions };
+      },
+      { successMessage: 'Riwayat pemeriksaan berhasil dihapus.', successType: 'info' }
+    );
   };
 
   // Labkom Inventory & Unit Management handlers
@@ -645,9 +939,11 @@ export default function App() {
         inventoryLogs: [...prev.inventoryLogs, newLog],
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
+    },
+    {
+      successMessage: `Berhasil menambahkan ${qty} unit ${deviceType} ke ${lab.shortName}.`,
+      successType: 'success',
     });
-
-    notify(`Berhasil menambahkan ${qty} unit ${deviceType} ke ${lab.shortName}.`, 'success');
   };
 
   const handleAdjustLabPCCount = (payload: {
@@ -756,12 +1052,11 @@ export default function App() {
         labCounts: nextLabCounts,
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
+    },
+    {
+      successMessage: `Jumlah komputer ${lab.shortName} diperbarui dari ${currentCount} menjadi ${targetCount} unit.`,
+      successType: 'success',
     });
-
-    notify(
-      `Jumlah komputer ${lab.shortName} diperbarui dari ${currentCount} menjadi ${targetCount} unit.`,
-      'success'
-    );
   };
 
   // Menu Periksa integrated device management handlers (Single source of truth: labUnits)
@@ -869,12 +1164,11 @@ export default function App() {
         labCounts: nextLabCounts,
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
+    },
+    {
+      successMessage: `${qty} unit ${deviceType} di ${lab.shortName} ditandai "${targetStatus}". Riwayat pemeriksaan terdahulu tetap tersimpan sebagai arsip.`,
+      successType: 'success',
     });
-
-    notify(
-      `${qty} unit ${deviceType} di ${lab.shortName} ditandai "${targetStatus}". Riwayat pemeriksaan terdahulu tetap tersimpan sebagai arsip.`,
-      'success'
-    );
   };
 
   const handleAdjustLabDeviceCountFromInspection = (payload: {
@@ -930,11 +1224,16 @@ export default function App() {
       notify(`Jenis perangkat "${trimmed}" sudah tersedia.`, 'info');
       return;
     }
-    persistAppData((prev) => ({
-      ...prev,
-      labDeviceTypes: [...prev.labDeviceTypes, trimmed],
-    }));
-    notify(`Jenis perangkat "${trimmed}" berhasil ditambahkan ke daftar lab.`, 'success');
+    persistAppData(
+      (prev) => ({
+        ...prev,
+        labDeviceTypes: [...prev.labDeviceTypes, trimmed],
+      }),
+      {
+        successMessage: `Jenis perangkat "${trimmed}" berhasil ditambahkan ke daftar lab.`,
+        successType: 'success',
+      }
+    );
   };
 
   const handleUpdateLabUnitStatus = (payload: {
@@ -952,63 +1251,73 @@ export default function App() {
     const lab = labs.find((l) => l.id === target.labId);
     const now = new Date().toISOString();
 
-    persistAppData((prev) => {
-      const prevActiveCount = prev.labUnits.filter(
-        (u) =>
-          u.labId === target.labId &&
-          u.deviceType === target.deviceType &&
-          (u.unitStatus || 'Aktif') === 'Aktif'
-      ).length;
-      const nextUnits = prev.labUnits.map((u) =>
-        u.id === unitId
-          ? { ...u, unitStatus: status, notes: reason, updatedAt: now }
-          : u
-      );
-      const nextActiveCount = nextUnits.filter(
-        (u) =>
-          u.labId === target.labId &&
-          u.deviceType === target.deviceType &&
-          (u.unitStatus || 'Aktif') === 'Aktif'
-      ).length;
-      const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
-      const deltaQty = nextActiveCount - prevActiveCount;
-      const nextQtyLogs = [...prev.quantityChangeLogs];
-      if (deltaQty !== 0) {
-        nextQtyLogs.push({
-          id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          targetScope: 'Lab Komputer',
-          itemId: target.id,
-          itemCode: target.code,
-          itemName: `${target.name} (${lab?.shortName || target.labId})`,
-          transactionType: 'Penyesuaian Langsung',
-          location: lab?.shortName || target.labId,
-          previousQty: prevActiveCount,
-          deltaQty,
-          finalQty: nextActiveCount,
-          changeDate: dateStr,
-          reason: `Status perangkat diubah: ${prevStatus} → ${status}`,
-          officer,
-          createdAt: now,
-        });
+    void persistAppData(
+      (prev) => {
+        const prevActiveCount = prev.labUnits.filter(
+          (u) =>
+            u.labId === target.labId &&
+            u.deviceType === target.deviceType &&
+            (u.unitStatus || 'Aktif') === 'Aktif'
+        ).length;
+        const nextUnits = prev.labUnits.map((u) =>
+          u.id === unitId
+            ? { ...u, unitStatus: status, notes: reason, updatedAt: now }
+            : u
+        );
+        const nextActiveCount = nextUnits.filter(
+          (u) =>
+            u.labId === target.labId &&
+            u.deviceType === target.deviceType &&
+            (u.unitStatus || 'Aktif') === 'Aktif'
+        ).length;
+        const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+        const deltaQty = nextActiveCount - prevActiveCount;
+        const nextQtyLogs = [...prev.quantityChangeLogs];
+        if (deltaQty !== 0) {
+          nextQtyLogs.push({
+            id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            targetScope: 'Lab Komputer',
+            itemId: target.id,
+            itemCode: target.code,
+            itemName: `${target.name} (${lab?.shortName || target.labId})`,
+            transactionType: 'Penyesuaian Langsung',
+            location: lab?.shortName || target.labId,
+            previousQty: prevActiveCount,
+            deltaQty,
+            finalQty: nextActiveCount,
+            changeDate: dateStr,
+            reason: `Status perangkat diubah: ${prevStatus} → ${status}`,
+            officer,
+            createdAt: now,
+          });
+        }
+        return {
+          ...prev,
+          labUnits: nextUnits,
+          labCounts: nextLabCounts,
+          quantityChangeLogs: nextQtyLogs,
+        };
+      },
+      {
+        successMessage: `Status ${target.code} diperbarui menjadi "${status}".`,
+        successType: 'info',
       }
-      return {
-        ...prev,
-        labUnits: nextUnits,
-        labCounts: nextLabCounts,
-        quantityChangeLogs: nextQtyLogs,
-      };
-    });
-    notify(`Status ${target.code} diperbarui menjadi "${status}".`, 'info');
+    );
   };
 
   const handleUpdateLabUnit = (updatedUnit: LabDeviceUnit) => {
-    persistAppData((prev) => ({
-      ...prev,
-      labUnits: prev.labUnits.map((u) =>
-        u.id === updatedUnit.id ? { ...updatedUnit, updatedAt: new Date().toISOString() } : u
-      ),
-    }));
-    notify(`Identitas perangkat ${updatedUnit.code} berhasil diperbarui.`, 'success');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        labUnits: prev.labUnits.map((u) =>
+          u.id === updatedUnit.id ? { ...updatedUnit, updatedAt: new Date().toISOString() } : u
+        ),
+      }),
+      {
+        successMessage: `Identitas perangkat ${updatedUnit.code} berhasil diperbarui.`,
+        successType: 'success',
+      }
+    );
   };
 
   const handleMoveLabUnit = (payload: {
@@ -1082,12 +1391,11 @@ export default function App() {
         labCounts: nextLabCounts,
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
+    },
+    {
+      successMessage: `Perangkat ${targetUnit.code} dipindahkan dari ${srcLab.shortName} ke ${dstLab.shortName}.`,
+      successType: 'success',
     });
-
-    notify(
-      `Perangkat ${targetUnit.code} dipindahkan dari ${srcLab.shortName} ke ${dstLab.shortName}.`,
-      'success'
-    );
   };
 
   const handleDeleteLabUnit = (payload: {
@@ -1107,47 +1415,53 @@ export default function App() {
     const srcLab = labs.find((l) => l.id === targetUnit.labId);
     const now = new Date().toISOString();
 
-    persistAppData((prev) => {
-      const prevCount = prev.labUnits.filter(
-        (u) => u.labId === targetUnit.labId && u.deviceType === targetUnit.deviceType
-      ).length;
-      const nextUnits = prev.labUnits.filter((u) => u.id !== unitId);
-      const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
+    void persistAppData(
+      (prev) => {
+        const prevCount = prev.labUnits.filter(
+          (u) => u.labId === targetUnit.labId && u.deviceType === targetUnit.deviceType
+        ).length;
+        const nextUnits = prev.labUnits.filter((u) => u.id !== unitId);
+        const nextLabCounts = computeLabCountsFromUnits(nextUnits, prev.labCounts);
 
-      const qtyLog: InventoryQuantityChangeLog = {
-        id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        targetScope: 'Lab Komputer',
-        itemId: targetUnit.id,
-        itemCode: targetUnit.code,
-        itemName: `${targetUnit.name} (${srcLab?.shortName || targetUnit.labId})`,
-        transactionType: 'Penghapusan Unit',
-        location: srcLab?.shortName || targetUnit.labId,
-        previousQty: prevCount,
-        deltaQty: -1,
-        finalQty: Math.max(0, prevCount - 1),
-        changeDate: dateStr,
-        reason: cleanReason,
-        officer,
-        createdAt: now,
-      };
+        const qtyLog: InventoryQuantityChangeLog = {
+          id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          targetScope: 'Lab Komputer',
+          itemId: targetUnit.id,
+          itemCode: targetUnit.code,
+          itemName: `${targetUnit.name} (${srcLab?.shortName || targetUnit.labId})`,
+          transactionType: 'Penghapusan Unit',
+          location: srcLab?.shortName || targetUnit.labId,
+          previousQty: prevCount,
+          deltaQty: -1,
+          finalQty: Math.max(0, prevCount - 1),
+          changeDate: dateStr,
+          reason: cleanReason,
+          officer,
+          createdAt: now,
+        };
 
-      return {
-        ...prev,
-        labUnits: nextUnits,
-        labCounts: nextLabCounts,
-        quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
-      };
-    });
-
-    notify(`Perangkat ${targetUnit.code} berhasil dihapus dari inventaris lab.`, 'info');
+        return {
+          ...prev,
+          labUnits: nextUnits,
+          labCounts: nextLabCounts,
+          quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+        };
+      },
+      {
+        successMessage: `Perangkat ${targetUnit.code} berhasil dihapus dari inventaris lab.`,
+        successType: 'info',
+      }
+    );
   };
 
   const handleDeleteInventoryLog = (logId: string) => {
-    persistAppData((prev) => ({
-      ...prev,
-      inventoryLogs: prev.inventoryLogs.filter((l) => l.id !== logId),
-    }));
-    notify('Catatan log riwayat pengadaan berhasil dihapus.', 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        inventoryLogs: prev.inventoryLogs.filter((l) => l.id !== logId),
+      }),
+      { successMessage: 'Catatan log riwayat pengadaan berhasil dihapus.', successType: 'info' }
+    );
   };
 
   // School Inventory handlers
@@ -1268,14 +1582,13 @@ export default function App() {
         inventoryHistory: [...prev.inventoryHistory, log],
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
-    });
-
-    notify(
-      editingId
+    },
+    {
+      successMessage: editingId
         ? 'Data barang inventaris berhasil diperbarui.'
         : 'Barang baru berhasil ditambahkan ke Inventaris Sekolah.',
-      'success'
-    );
+      successType: 'success',
+    });
   };
 
   const handleDeleteSchoolItem = (itemId: string) => {
@@ -1291,45 +1604,47 @@ export default function App() {
     const officer = auth?.officerName || 'Petugas Labkom';
     const now = new Date().toISOString();
     const todayStr = getTodayISO();
-    persistAppData((prev) => {
-      const target = prev.schoolInventory.find((i) => i.id === itemId);
-      if (!target) return prev;
-      const log: InventoryChangeLog = {
-        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        itemId: target.id,
-        itemCode: target.code,
-        itemName: target.name,
-        action: 'Hapus',
-        previousCondition: target.condition,
-        location: target.location,
-        officer,
-        notes: 'Barang dihapus dari daftar Inventaris Sekolah',
-        changedAt: now,
-      };
-      const qtyLog: InventoryQuantityChangeLog = {
-        id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        targetScope: 'Inventaris Sekolah',
-        itemId: target.id,
-        itemCode: target.code,
-        itemName: target.name,
-        transactionType: 'Penghapusan Unit',
-        location: target.location,
-        previousQty: target.qty,
-        deltaQty: -target.qty,
-        finalQty: 0,
-        changeDate: todayStr,
-        reason: 'Penghapusan barang dari daftar Inventaris Sekolah',
-        officer,
-        createdAt: now,
-      };
-      return {
-        ...prev,
-        schoolInventory: prev.schoolInventory.filter((i) => i.id !== itemId),
-        inventoryHistory: [...prev.inventoryHistory, log],
-        quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
-      };
-    });
-    notify('Barang inventaris berhasil dihapus.', 'info');
+    void persistAppData(
+      (prev) => {
+        const target = prev.schoolInventory.find((i) => i.id === itemId);
+        if (!target) return prev;
+        const log: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: target.id,
+          itemCode: target.code,
+          itemName: target.name,
+          action: 'Hapus',
+          previousCondition: target.condition,
+          location: target.location,
+          officer,
+          notes: 'Barang dihapus dari daftar Inventaris Sekolah',
+          changedAt: now,
+        };
+        const qtyLog: InventoryQuantityChangeLog = {
+          id: `qlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          targetScope: 'Inventaris Sekolah',
+          itemId: target.id,
+          itemCode: target.code,
+          itemName: target.name,
+          transactionType: 'Penghapusan Unit',
+          location: target.location,
+          previousQty: target.qty,
+          deltaQty: -target.qty,
+          finalQty: 0,
+          changeDate: todayStr,
+          reason: 'Penghapusan barang dari daftar Inventaris Sekolah',
+          officer,
+          createdAt: now,
+        };
+        return {
+          ...prev,
+          schoolInventory: prev.schoolInventory.filter((i) => i.id !== itemId),
+          inventoryHistory: [...prev.inventoryHistory, log],
+          quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
+        };
+      },
+      { successMessage: 'Barang inventaris berhasil dihapus.', successType: 'info' }
+    );
   };
 
   const handleAdjustItemQty = (payload: {
@@ -1406,12 +1721,11 @@ export default function App() {
         inventoryHistory: [...prev.inventoryHistory, histLog],
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
+    },
+    {
+      successMessage: `Jumlah ${target.name} diperbarui dari ${target.qty} menjadi ${newQty} ${target.unit}.`,
+      successType: 'success',
     });
-
-    notify(
-      `Jumlah ${target.name} diperbarui dari ${target.qty} menjadi ${newQty} ${target.unit}.`,
-      'success'
-    );
   };
 
   const handleItemTransaction = (payload: {
@@ -1538,14 +1852,13 @@ export default function App() {
         inventoryHistory: [...prev.inventoryHistory, histLog],
         quantityChangeLogs: [...prev.quantityChangeLogs, qtyLog],
       };
-    });
-
-    notify(
-      isMutation
+    },
+    {
+      successMessage: isMutation
         ? `Mutasi ${amount} ${target.unit} ${target.name} ke ${targetLocation} berhasil dicatat.`
         : `Transaksi ${transactionType} untuk ${target.name} berhasil dicatat.`,
-      'success'
-    );
+      successType: 'success',
+    });
   };
 
   const handleUpdateItemCondition = (payload: {
@@ -1555,39 +1868,44 @@ export default function App() {
     notes: string;
     dateStr: string;
   }) => {
-    persistAppData((prev) => {
-      const target = prev.schoolInventory.find((i) => i.id === payload.itemId);
-      if (!target) return prev;
-      const changedAt = `${payload.dateStr}T${new Date().toTimeString().slice(0, 8)}`;
-      const log: InventoryChangeLog = {
-        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        itemId: target.id,
-        itemCode: target.code,
-        itemName: target.name,
-        action: 'Perubahan Kondisi',
-        previousCondition: target.condition,
-        newCondition: payload.newCondition,
-        location: target.location,
-        officer: payload.officer,
-        notes: payload.notes || `Kondisi diperbarui menjadi ${payload.newCondition}`,
-        changedAt,
-      };
-      return {
-        ...prev,
-        schoolInventory: prev.schoolInventory.map((i) =>
-          i.id === target.id
-            ? {
-                ...i,
-                condition: payload.newCondition,
-                notes: payload.notes ? `${payload.notes}` : i.notes,
-                updatedAt: new Date().toISOString(),
-              }
-            : i
-        ),
-        inventoryHistory: [...prev.inventoryHistory, log],
-      };
-    });
-    notify('Kondisi barang & riwayat pemeriksaan berhasil diperbarui.', 'success');
+    void persistAppData(
+      (prev) => {
+        const target = prev.schoolInventory.find((i) => i.id === payload.itemId);
+        if (!target) return prev;
+        const changedAt = `${payload.dateStr}T${new Date().toTimeString().slice(0, 8)}`;
+        const log: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: target.id,
+          itemCode: target.code,
+          itemName: target.name,
+          action: 'Perubahan Kondisi',
+          previousCondition: target.condition,
+          newCondition: payload.newCondition,
+          location: target.location,
+          officer: payload.officer,
+          notes: payload.notes || `Kondisi diperbarui menjadi ${payload.newCondition}`,
+          changedAt,
+        };
+        return {
+          ...prev,
+          schoolInventory: prev.schoolInventory.map((i) =>
+            i.id === target.id
+              ? {
+                  ...i,
+                  condition: payload.newCondition,
+                  notes: payload.notes ? `${payload.notes}` : i.notes,
+                  updatedAt: new Date().toISOString(),
+                }
+              : i
+          ),
+          inventoryHistory: [...prev.inventoryHistory, log],
+        };
+      },
+      {
+        successMessage: 'Kondisi barang & riwayat pemeriksaan berhasil diperbarui.',
+        successType: 'success',
+      }
+    );
   };
 
   // Item Loans handlers
@@ -1595,44 +1913,54 @@ export default function App() {
     payload: Omit<ItemLoan, 'id' | 'transactionNo' | 'createdAt' | 'updatedAt'>
   ) => {
     const now = new Date().toISOString();
-    persistAppData((prev) => {
-      const txNo = generateLoanTransactionNo(prev.itemLoans);
-      const loan: ItemLoan = {
-        ...payload,
-        id: `iloan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        transactionNo: txNo,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const item = prev.schoolInventory.find((i) => i.id === payload.itemId);
-      const log: InventoryChangeLog = {
-        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        itemId: payload.itemId,
-        itemCode: payload.itemCode,
-        itemName: payload.itemName,
-        action: 'Peminjaman',
-        location: item?.location || '-',
-        officer: payload.servedBy,
-        notes: `Dipinjam oleh ${payload.borrowerName} (${payload.qty} unit) · ${txNo}`,
-        changedAt: now,
-      };
-      return {
-        ...prev,
-        itemLoans: [...prev.itemLoans, loan],
-        inventoryHistory: [...prev.inventoryHistory, log],
-      };
-    });
-    notify(`Transaksi peminjaman barang untuk ${payload.borrowerName} berhasil dicatat.`, 'success');
+    void persistAppData(
+      (prev) => {
+        const txNo = generateLoanTransactionNo(prev.itemLoans);
+        const loan: ItemLoan = {
+          ...payload,
+          id: `iloan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          transactionNo: txNo,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const item = prev.schoolInventory.find((i) => i.id === payload.itemId);
+        const log: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: payload.itemId,
+          itemCode: payload.itemCode,
+          itemName: payload.itemName,
+          action: 'Peminjaman',
+          location: item?.location || '-',
+          officer: payload.servedBy,
+          notes: `Dipinjam oleh ${payload.borrowerName} (${payload.qty} unit) · ${txNo}`,
+          changedAt: now,
+        };
+        return {
+          ...prev,
+          itemLoans: [...prev.itemLoans, loan],
+          inventoryHistory: [...prev.inventoryHistory, log],
+        };
+      },
+      {
+        successMessage: `Transaksi peminjaman barang untuk ${payload.borrowerName} berhasil dicatat.`,
+        successType: 'success',
+      }
+    );
   };
 
   const handleUpdateItemLoanStatus = (loanId: string, status: ItemLoanStatus) => {
-    persistAppData((prev) => ({
-      ...prev,
-      itemLoans: prev.itemLoans.map((l) =>
-        l.id === loanId ? { ...l, status, updatedAt: new Date().toISOString() } : l
-      ),
-    }));
-    notify(`Status peminjaman diperbarui menjadi "${status}".`, 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        itemLoans: prev.itemLoans.map((l) =>
+          l.id === loanId ? { ...l, status, updatedAt: new Date().toISOString() } : l
+        ),
+      }),
+      {
+        successMessage: `Status peminjaman diperbarui menjadi "${status}".`,
+        successType: 'info',
+      }
+    );
   };
 
   const handleReturnItemLoan = (payload: {
@@ -1644,65 +1972,67 @@ export default function App() {
     returnNotes: string;
   }) => {
     const now = new Date().toISOString();
-    persistAppData((prev) => {
-      const loan = prev.itemLoans.find((l) => l.id === payload.loanId);
-      if (!loan) return prev;
-      const updatedLoan: ItemLoan = {
-        ...loan,
-        actualReturnDate: payload.actualReturnDate,
-        conditionAfter: payload.conditionAfter,
-        damageNote: payload.damageNote,
-        receivedBy: payload.receivedBy,
-        returnNotes: payload.returnNotes,
-        status: 'Sudah Dikembalikan',
-        updatedAt: now,
-      };
-
-      const targetItem = prev.schoolInventory.find((i) => i.id === loan.itemId);
-      const hasDamage = payload.conditionAfter !== 'Baik';
-
-      const nextInventory = prev.schoolInventory.map((item) => {
-        if (item.id !== loan.itemId) return item;
-        if (!hasDamage) return item;
-        return {
-          ...item,
-          condition: payload.conditionAfter,
-          notes: payload.damageNote
-            ? `${item.notes ? `${item.notes} | ` : ''}Catatan kembali: ${payload.damageNote}`
-            : item.notes,
+    void persistAppData(
+      (prev) => {
+        const loan = prev.itemLoans.find((l) => l.id === payload.loanId);
+        if (!loan) return prev;
+        const updatedLoan: ItemLoan = {
+          ...loan,
+          actualReturnDate: payload.actualReturnDate,
+          conditionAfter: payload.conditionAfter,
+          damageNote: payload.damageNote,
+          receivedBy: payload.receivedBy,
+          returnNotes: payload.returnNotes,
+          status: 'Sudah Dikembalikan',
           updatedAt: now,
         };
-      });
 
-      const log: InventoryChangeLog = {
-        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        itemId: loan.itemId,
-        itemCode: loan.itemCode,
-        itemName: loan.itemName,
-        action: hasDamage ? 'Perubahan Kondisi' : 'Pengembalian',
-        previousCondition: targetItem?.condition || loan.conditionBefore,
-        newCondition: payload.conditionAfter,
-        location: targetItem?.location || '-',
-        officer: payload.receivedBy,
-        notes: `Dikembalikan oleh ${loan.borrowerName} (${loan.transactionNo})${
-          payload.damageNote ? ` · Kerusakan: ${payload.damageNote}` : ''
-        }`,
-        changedAt: now,
-      };
+        const targetItem = prev.schoolInventory.find((i) => i.id === loan.itemId);
+        const hasDamage = payload.conditionAfter !== 'Baik';
 
-      return {
-        ...prev,
-        itemLoans: prev.itemLoans.map((l) => (l.id === loan.id ? updatedLoan : l)),
-        schoolInventory: nextInventory,
-        inventoryHistory: [...prev.inventoryHistory, log],
-      };
-    });
+        const nextInventory = prev.schoolInventory.map((item) => {
+          if (item.id !== loan.itemId) return item;
+          if (!hasDamage) return item;
+          return {
+            ...item,
+            condition: payload.conditionAfter,
+            notes: payload.damageNote
+              ? `${item.notes ? `${item.notes} | ` : ''}Catatan kembali: ${payload.damageNote}`
+              : item.notes,
+            updatedAt: now,
+          };
+        });
 
-    notify(
-      payload.conditionAfter === 'Baik'
-        ? 'Barang berhasil dikembalikan dan stok tersedia bertambah kembali.'
-        : `Barang dikembalikan. Kondisi aset otomatis diperbarui ke "${payload.conditionAfter}".`,
-      'success'
+        const log: InventoryChangeLog = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: loan.itemId,
+          itemCode: loan.itemCode,
+          itemName: loan.itemName,
+          action: hasDamage ? 'Perubahan Kondisi' : 'Pengembalian',
+          previousCondition: targetItem?.condition || loan.conditionBefore,
+          newCondition: payload.conditionAfter,
+          location: targetItem?.location || '-',
+          officer: payload.receivedBy,
+          notes: `Dikembalikan oleh ${loan.borrowerName} (${loan.transactionNo})${
+            payload.damageNote ? ` · Kerusakan: ${payload.damageNote}` : ''
+          }`,
+          changedAt: now,
+        };
+
+        return {
+          ...prev,
+          itemLoans: prev.itemLoans.map((l) => (l.id === loan.id ? updatedLoan : l)),
+          schoolInventory: nextInventory,
+          inventoryHistory: [...prev.inventoryHistory, log],
+        };
+      },
+      {
+        successMessage:
+          payload.conditionAfter === 'Baik'
+            ? 'Barang berhasil dikembalikan dan stok tersedia bertambah kembali.'
+            : `Barang dikembalikan. Kondisi aset otomatis diperbarui ke "${payload.conditionAfter}".`,
+        successType: 'success',
+      }
     );
   };
 
@@ -1711,31 +2041,41 @@ export default function App() {
     payload: Omit<LabLoan, 'id' | 'bookingNo' | 'createdAt' | 'updatedAt'>
   ) => {
     const now = new Date().toISOString();
-    persistAppData((prev) => {
-      const bookingNo = generateLabBookingNo(prev.labLoans);
-      const booking: LabLoan = {
-        ...payload,
-        id: `lloan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        bookingNo,
-        createdAt: now,
-        updatedAt: now,
-      };
-      return {
-        ...prev,
-        labLoans: [...prev.labLoans, booking],
-      };
-    });
-    notify(`Peminjaman ${payload.labName} pada ${formatIndoDateFull(payload.useDate)} berhasil disimpan.`, 'success');
+    void persistAppData(
+      (prev) => {
+        const bookingNo = generateLabBookingNo(prev.labLoans);
+        const booking: LabLoan = {
+          ...payload,
+          id: `lloan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          bookingNo,
+          createdAt: now,
+          updatedAt: now,
+        };
+        return {
+          ...prev,
+          labLoans: [...prev.labLoans, booking],
+        };
+      },
+      {
+        successMessage: `Peminjaman ${payload.labName} pada ${formatIndoDateFull(payload.useDate)} berhasil disimpan.`,
+        successType: 'success',
+      }
+    );
   };
 
   const handleUpdateLabLoanStatus = (bookingId: string, status: LabLoanStatus) => {
-    persistAppData((prev) => ({
-      ...prev,
-      labLoans: prev.labLoans.map((b) =>
-        b.id === bookingId ? { ...b, status, updatedAt: new Date().toISOString() } : b
-      ),
-    }));
-    notify(`Status peminjaman lab diperbarui menjadi "${status}".`, 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        labLoans: prev.labLoans.map((b) =>
+          b.id === bookingId ? { ...b, status, updatedAt: new Date().toISOString() } : b
+        ),
+      }),
+      {
+        successMessage: `Status peminjaman lab diperbarui menjadi "${status}".`,
+        successType: 'info',
+      }
+    );
   };
 
   // Settings handlers
@@ -1812,8 +2152,11 @@ export default function App() {
         labUnits: nextUnits,
         quantityChangeLogs: nextQtyLogs,
       };
+    },
+    {
+      successMessage: `Konfigurasi ${updates.name} (${updates.count} PC · ${updates.status}) disimpan.`,
+      successType: 'success',
     });
-    notify(`Konfigurasi ${updates.name} (${updates.count} PC · ${updates.status}) disimpan.`, 'success');
   };
 
   const handleAddCategory = (category: string) => {
@@ -1823,16 +2166,20 @@ export default function App() {
       notify(`Kategori "${trimmed}" sudah ada.`, 'info');
       return;
     }
-    persistAppData((prev) => ({ ...prev, categories: [...prev.categories, trimmed] }));
-    notify(`Kategori "${trimmed}" berhasil ditambahkan.`, 'success');
+    void persistAppData(
+      (prev) => ({ ...prev, categories: [...prev.categories, trimmed] }),
+      { successMessage: `Kategori "${trimmed}" berhasil ditambahkan.`, successType: 'success' }
+    );
   };
 
   const handleDeleteCategory = (category: string) => {
-    persistAppData((prev) => ({
-      ...prev,
-      categories: prev.categories.filter((c) => c !== category),
-    }));
-    notify(`Kategori "${category}" dihapus.`, 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        categories: prev.categories.filter((c) => c !== category),
+      }),
+      { successMessage: `Kategori "${category}" dihapus.`, successType: 'info' }
+    );
   };
 
   const handleAddLocation = (location: string) => {
@@ -1842,21 +2189,30 @@ export default function App() {
       notify(`Lokasi "${trimmed}" sudah ada.`, 'info');
       return;
     }
-    persistAppData((prev) => ({ ...prev, locations: [...prev.locations, trimmed] }));
-    notify(`Lokasi "${trimmed}" berhasil ditambahkan.`, 'success');
+    void persistAppData(
+      (prev) => ({ ...prev, locations: [...prev.locations, trimmed] }),
+      { successMessage: `Lokasi "${trimmed}" berhasil ditambahkan.`, successType: 'success' }
+    );
   };
 
   const handleDeleteLocation = (location: string) => {
-    persistAppData((prev) => ({
-      ...prev,
-      locations: prev.locations.filter((l) => l !== location),
-    }));
-    notify(`Lokasi "${location}" dihapus.`, 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        locations: prev.locations.filter((l) => l !== location),
+      }),
+      { successMessage: `Lokasi "${location}" dihapus.`, successType: 'info' }
+    );
   };
 
   const handleUpdateSchoolSettings = (settings: SchoolSettings) => {
-    persistAppData((prev) => ({ ...prev, schoolSettings: settings }));
-    notify('Identitas sekolah & penandatangan laporan berhasil disimpan.', 'success');
+    void persistAppData(
+      (prev) => ({ ...prev, schoolSettings: settings }),
+      {
+        successMessage: 'Identitas sekolah & penandatangan laporan berhasil disimpan.',
+        successType: 'success',
+      }
+    );
   };
 
   const handleAddUser = (user: Omit<AppUserAccount, 'id'>) => {
@@ -1871,37 +2227,46 @@ export default function App() {
       ...user,
       id: `usr_${Date.now()}`,
     };
-    persistAppData((prev) => ({
-      ...prev,
-      userAccounts: [...prev.userAccounts, newAccount],
-    }));
-    notify(`Akun "${newAccount.username}" (${newAccount.role}) berhasil ditambahkan.`, 'success');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        userAccounts: [...prev.userAccounts, newAccount],
+      }),
+      {
+        successMessage: `Akun "${newAccount.username}" (${newAccount.role}) berhasil ditambahkan.`,
+        successType: 'success',
+      }
+    );
   };
 
   const handleToggleUser = (userId: string) => {
-    persistAppData((prev) => ({
-      ...prev,
-      userAccounts: prev.userAccounts.map((u) =>
-        u.id === userId ? { ...u, active: !u.active } : u
-      ),
-    }));
-    notify('Status aktif pengguna diperbarui.', 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        userAccounts: prev.userAccounts.map((u) =>
+          u.id === userId ? { ...u, active: !u.active } : u
+        ),
+      }),
+      { successMessage: 'Status aktif pengguna diperbarui.', successType: 'info' }
+    );
   };
 
   const handleDeleteUser = (userId: string) => {
-    persistAppData((prev) => ({
-      ...prev,
-      userAccounts: prev.userAccounts.filter((u) => u.id !== userId),
-    }));
-    notify('Akun pengguna berhasil dihapus.', 'info');
+    void persistAppData(
+      (prev) => ({
+        ...prev,
+        userAccounts: prev.userAccounts.filter((u) => u.id !== userId),
+      }),
+      { successMessage: 'Akun pengguna berhasil dihapus.', successType: 'info' }
+    );
   };
 
   // Backup, Seed & Reset
-  const handleRestoreData = (incoming: Partial<AppData>): number => {
+  const handleRestoreData = async (incoming: Partial<AppData>): Promise<number | null> => {
     const incomingSessions = incoming.sessions || {};
     const keys = Object.keys(incomingSessions);
 
-    persistAppData((prev) => {
+    const ok = await persistAppData((prev) => {
       const nextSessions = { ...prev.sessions, ...incomingSessions };
       const nextLabCounts = { ...prev.labCounts };
 
@@ -1962,7 +2327,7 @@ export default function App() {
       };
     });
 
-    return keys.length;
+    return ok ? keys.length : null;
   };
 
   const handleSeedDemoData = () => {
@@ -2212,31 +2577,39 @@ export default function App() {
         itemLoans: demoItemLoans,
         labLoans: demoLabLoans,
       };
+    },
+    {
+      successMessage:
+        'Data contoh 5 lab, inventaris sekolah, dan peminjaman berhasil ditambahkan!',
+      successType: 'success',
     });
-
-    notify('Data contoh 5 lab, inventaris sekolah, dan peminjaman berhasil ditambahkan!', 'success');
   };
 
   const handleResetAllData = () => {
-    persistAppData(() => ({
-      sessions: {},
-      labCounts: { ...DEFAULT_LAB_COUNTS },
-      labStatuses: { ...DEFAULT_LAB_STATUSES },
-      labNames: { ...DEFAULT_LAB_NAMES },
-      labUnits: buildInitialLabUnits(DEFAULT_LAB_COUNTS),
-      inventoryLogs: [],
-      schoolInventory: [],
-      inventoryHistory: [],
-      quantityChangeLogs: [],
-      categories: [...DEFAULT_CATEGORIES],
-      locations: [...DEFAULT_LOCATIONS],
-      labDeviceTypes: [...DEFAULT_LAB_DEVICE_TYPES],
-      itemLoans: [],
-      labLoans: [],
-      schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
-      userAccounts: [...DEFAULT_USER_ACCOUNTS],
-    }));
-    notify('Seluruh database aplikasi telah direset ke kondisi awal.', 'info');
+    void persistAppData(
+      () => ({
+        sessions: {},
+        labCounts: { ...DEFAULT_LAB_COUNTS },
+        labStatuses: { ...DEFAULT_LAB_STATUSES },
+        labNames: { ...DEFAULT_LAB_NAMES },
+        labUnits: buildInitialLabUnits(DEFAULT_LAB_COUNTS),
+        inventoryLogs: [],
+        schoolInventory: [],
+        inventoryHistory: [],
+        quantityChangeLogs: [],
+        categories: [...DEFAULT_CATEGORIES],
+        locations: [...DEFAULT_LOCATIONS],
+        labDeviceTypes: [...DEFAULT_LAB_DEVICE_TYPES],
+        itemLoans: [],
+        labLoans: [],
+        schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
+        userAccounts: [...DEFAULT_USER_ACCOUNTS],
+      }),
+      {
+        successMessage: 'Seluruh database aplikasi telah direset ke kondisi awal.',
+        successType: 'info',
+      }
+    );
   };
 
   const openConfirmModal = (opts: Omit<ConfirmModalConfig, 'isOpen'>) => {
@@ -2264,14 +2637,39 @@ export default function App() {
         <ToastContainer toasts={toasts} />
         <LoginView
           schoolName={appData.schoolSettings.schoolName}
-          userAccounts={appData.userAccounts}
           firebaseReady={firebaseReady}
+          usernameLoading={usernameLoading}
           googleLoading={googleLoading}
           pendingCloudEmail={pendingCloudEmail}
+          pendingCloudReason={pendingCloudReason}
+          authError={authError}
+          onUsernameLogin={handleUsernameLogin}
           onGoogleLogin={handleGoogleLogin}
           onSignOutCloud={handleSignOutCloud}
-          onLoginSuccess={handleLoginSuccess}
         />
+      </>
+    );
+  }
+
+  if (
+    auth.isCloudAuth &&
+    (!firebaseReady || (Boolean(firebaseUser) && Boolean(cloudAccess?.authorized) && !cloudSyncReady))
+  ) {
+    return (
+      <>
+        <ToastContainer toasts={toasts} />
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-lg p-8 max-w-sm w-full text-center space-y-3">
+            <Loader2 className="w-8 h-8 text-blue-700 animate-spin mx-auto" />
+            <h2 className="font-bold text-slate-900 text-base">
+              Menyinkronkan Database Sekolah
+            </h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Mengambil data inventaris, pemeriksaan lab, dan peminjaman terbaru secara real-time
+              dari Firebase...
+            </p>
+          </div>
+        </div>
       </>
     );
   }
@@ -2349,6 +2747,42 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center gap-3 shrink-0">
+              {auth.isCloudAuth && (
+                <div
+                  title={cloudSaveError || 'Database tersinkron secara real-time dengan Firebase'}
+                  className={`px-3 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition ${
+                    cloudSaveState === 'saving'
+                      ? 'bg-blue-50 border-blue-200 text-blue-700'
+                      : cloudSaveState === 'saved'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : cloudSaveState === 'error'
+                          ? 'bg-red-50 border-red-200 text-red-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {cloudSaveState === 'saving' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Menyimpan ke Firebase...</span>
+                    </>
+                  ) : cloudSaveState === 'saved' ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Tersimpan di Firebase</span>
+                    </>
+                  ) : cloudSaveState === 'error' ? (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Gagal Menyimpan</span>
+                    </>
+                  ) : (
+                    <>
+                      <Cloud className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Tersinkron Real-time</span>
+                    </>
+                  )}
+                </div>
+              )}
               <div className="text-right">
                 <p className="text-xs font-semibold text-slate-800">
                   {formatIndoDateFull(todayISO)}
@@ -2370,16 +2804,55 @@ export default function App() {
           </div>
 
           {/* Mobile Back & Context Bar */}
-          {(activeView !== 'dashboard' || viewHistory.length > 0) && (
+          {(activeView !== 'dashboard' || viewHistory.length > 0 || auth.isCloudAuth) && (
             <div className="lg:hidden bg-white border-b border-slate-200 px-4 py-2.5 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={handleBack}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition flex items-center gap-1.5 shrink-0"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Kembali</span>
-              </button>
+              <div className="flex items-center gap-2 min-w-0">
+                {(activeView !== 'dashboard' || viewHistory.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition flex items-center gap-1.5 shrink-0"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Kembali</span>
+                  </button>
+                )}
+                {auth.isCloudAuth && (
+                  <span
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
+                      cloudSaveState === 'saving'
+                        ? 'bg-blue-50 border-blue-200 text-blue-700'
+                        : cloudSaveState === 'saved'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : cloudSaveState === 'error'
+                            ? 'bg-red-50 border-red-200 text-red-700'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {cloudSaveState === 'saving' ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>Menyimpan...</span>
+                      </>
+                    ) : cloudSaveState === 'saved' ? (
+                      <>
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Tersimpan</span>
+                      </>
+                    ) : cloudSaveState === 'error' ? (
+                      <>
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>Gagal Simpan</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="w-3 h-3 text-emerald-600" />
+                        <span>Cloud Aktif</span>
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
               {activeView !== 'dashboard' && (
                 <button
                   type="button"
@@ -2394,6 +2867,24 @@ export default function App() {
           )}
 
           <div className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+            {auth.isCloudAuth && cloudListenerError && (
+              <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div className="text-xs text-red-900 leading-relaxed">
+                  <p className="font-bold">Gangguan Sinkronisasi Firebase</p>
+                  <p className="mt-0.5">{cloudListenerError}</p>
+                </div>
+              </div>
+            )}
+            {auth.isCloudAuth && cloudSaveState === 'error' && cloudSaveError && (
+              <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div className="text-xs text-red-900 leading-relaxed">
+                  <p className="font-bold">Gagal Menyimpan Perubahan ke Firebase</p>
+                  <p className="mt-0.5">{cloudSaveError}</p>
+                </div>
+              </div>
+            )}
             {auth.isCloudAuth && cloudConfigExists === false && (
               <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2416,6 +2907,45 @@ export default function App() {
                 </button>
               </div>
             )}
+            {auth.isCloudAuth &&
+              cloudConfigExists === true &&
+              auth.role !== 'Viewer' &&
+              unmigratedSummary &&
+              unmigratedSummary.total > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs sm:text-sm font-bold text-amber-950">
+                      Ditemukan {unmigratedSummary.total} Data Lama di Browser Ini yang Belum Ada di
+                      Firebase
+                    </p>
+                    <p className="text-xs text-amber-800 mt-0.5">
+                      Gabungkan data lama (inventaris, pemeriksaan, atau peminjaman) ke database
+                      Firebase tanpa menimpa data cloud yang sudah ada.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={migratingLegacy}
+                      onClick={() => void handleMigrateLocalToCloud()}
+                      className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <CloudUpload className="w-4 h-4" />
+                      <span>
+                        {migratingLegacy ? 'Memigrasikan...' : 'Migrasikan ke Firebase'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={migratingLegacy}
+                      onClick={handleDismissMigration}
+                      className="px-3 py-2 rounded-xl border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-xs font-semibold whitespace-nowrap"
+                    >
+                      Abaikan
+                    </button>
+                  </div>
+                </div>
+              )}
             {activeView === 'dashboard' && (
               <DashboardView
                 appData={appData}
@@ -2673,24 +3203,102 @@ export default function App() {
                 appData={appData}
                 isCloudAdmin={Boolean(cloudAccess?.authorized && cloudAccess.role === 'Admin')}
                 staffInvites={staffInvites}
+                staffAccounts={staffAccounts}
                 onAddStaffInvite={async (email, fullName, role) => {
                   if (!firebaseUser) return;
-                  await addStaffInvite({
-                    email,
-                    fullName,
-                    role,
-                    adminUid: firebaseUser.uid,
-                  });
-                  notify(`Email Google "${email}" berhasil diotorisasi (${role}).`, 'success');
+                  try {
+                    await addStaffInvite({
+                      email,
+                      fullName,
+                      role,
+                      adminUid: firebaseUser.uid,
+                    });
+                    notify(`Email Google "${email}" berhasil diotorisasi (${role}).`, 'success');
+                  } catch (err) {
+                    notify(
+                      `Gagal menambahkan email Google: ${getFirebaseErrorMessage(err)}`,
+                      'error'
+                    );
+                  }
                 }}
                 onToggleStaffInvite={async (inviteId, nextActive) => {
                   if (!firebaseUser) return;
-                  await toggleStaffInvite(inviteId, nextActive, firebaseUser.uid);
-                  notify('Status akses email Google diperbarui.', 'info');
+                  try {
+                    await toggleStaffInvite(inviteId, nextActive, firebaseUser.uid);
+                    notify('Status akses email Google diperbarui.', 'info');
+                  } catch (err) {
+                    notify(
+                      `Gagal memperbarui status email: ${getFirebaseErrorMessage(err)}`,
+                      'error'
+                    );
+                  }
                 }}
                 onDeleteStaffInvite={async (inviteId) => {
-                  await deleteStaffInvite(inviteId);
-                  notify('Undangan email Google dihapus.', 'info');
+                  try {
+                    await deleteStaffInvite(inviteId);
+                    notify('Undangan email Google dihapus.', 'info');
+                  } catch (err) {
+                    notify(
+                      `Gagal menghapus undangan email: ${getFirebaseErrorMessage(err)}`,
+                      'error'
+                    );
+                  }
+                }}
+                onCreateStaffAccount={async (payload) => {
+                  if (!firebaseUser) return false;
+                  if (
+                    staffAccounts.some(
+                      (a) => a.username.toLowerCase() === payload.username.trim().toLowerCase()
+                    )
+                  ) {
+                    notify(`Username "${payload.username}" sudah digunakan.`, 'error');
+                    return false;
+                  }
+                  try {
+                    const created = await createUsernameStaffAccount({
+                      ...payload,
+                      adminUid: firebaseUser.uid,
+                    });
+                    notify(
+                      `Akun "${created.username}" (${created.role}) berhasil ditambahkan & tersinkron ke semua perangkat.`,
+                      'success'
+                    );
+                    return true;
+                  } catch (err) {
+                    notify(
+                      `Gagal menambahkan akun: ${getFirebaseErrorMessage(err)}`,
+                      'error'
+                    );
+                    return false;
+                  }
+                }}
+                onToggleStaffAccount={async (account, nextActive) => {
+                  if (!firebaseUser) return;
+                  try {
+                    await toggleStaffAccount(account, nextActive, firebaseUser.uid);
+                    notify(
+                      `Status akun "${account.username}" diperbarui menjadi ${
+                        nextActive ? 'Aktif' : 'Nonaktif'
+                      }.`,
+                      'info'
+                    );
+                  } catch (err) {
+                    notify(
+                      `Gagal mengubah status akun: ${getFirebaseErrorMessage(err)}`,
+                      'error'
+                    );
+                  }
+                }}
+                onDeleteStaffAccount={async (account) => {
+                  try {
+                    await deleteStaffAccount(account);
+                    notify(`Akun "${account.username}" berhasil dihapus.`, 'info');
+                  } catch (err) {
+                    notify(
+                      `Gagal menghapus akun: ${getFirebaseErrorMessage(err)}`,
+                      'error'
+                    );
+                  }
                 }}
                 onUpdateSchoolSettings={handleUpdateSchoolSettings}
                 onAddUser={handleAddUser}

@@ -1059,6 +1059,88 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Synchronized username-based staff account metadata (passwords are never stored in Firestore).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9._\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Petugas Lab", "Viewer"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "email", "fullName", "role", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BootstrapLock": {
+      "title": "BootstrapLock",
+      "description": "Immutable singleton lock ensuring one-time bootstrap of the primary labkom admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["labkom_bootstrap"]
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "email", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1070,6 +1152,10 @@
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Admin role grants keyed by UID."
     },
+    "/admins_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/BootstrapLock" },
+      "description": "One-time bootstrap lock for primary labkom administrator."
+    },
     "/staff_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/StaffInvite" },
       "description": "Authorized Google email invitations managed by Admin."
@@ -1077,6 +1163,10 @@
     "/staff_members/{userId}": {
       "schema": { "$ref": "#/entities/StaffMember" },
       "description": "Verified staff RBAC membership documents keyed by UID."
+    },
+    "/staff_accounts/{userId}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Synchronized username-based staff accounts directory without plaintext passwords."
     },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },

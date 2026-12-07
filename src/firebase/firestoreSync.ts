@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   DocumentReference,
   limit,
@@ -20,6 +21,7 @@ import {
   DEFAULT_SCHOOL_SETTINGS,
   DEFAULT_USER_ACCOUNTS,
 } from '../constants';
+import { computeLabCountsFromUnits } from '../utils/labDataUtils';
 import {
   AppData,
   InspectionSession,
@@ -35,11 +37,12 @@ import {
   SchoolSettings,
 } from '../types';
 import { db } from './config';
-import { handleFirestoreError, OperationType } from './errors';
+import { buildFirestoreErrorInfo, handleFirestoreError, OperationType } from './errors';
 
 export interface RemoteSyncTracker {
   configExists: boolean;
   configHash: string;
+  configPayload: Record<string, unknown> | null;
   labUnits: Map<string, string>;
   sessions: Map<string, string>;
   schoolInventory: Map<string, string>;
@@ -54,6 +57,7 @@ export function createEmptySyncTracker(): RemoteSyncTracker {
   return {
     configExists: false,
     configHash: '',
+    configPayload: null,
     labUnits: new Map(),
     sessions: new Map(),
     schoolInventory: new Map(),
@@ -84,19 +88,38 @@ function clampNonEmpty(val: unknown, fallback: string, maxLen: number): string {
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
-  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   if (typeof val === 'string' && val.length > 0) return val;
   return new Date().toISOString();
 }
 
+function deepStripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((v) => v !== undefined)
+      .map((v) => deepStripUndefined(v)) as unknown as T;
+  }
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        out[k] = deepStripUndefined(v);
+      }
+    });
+    return out as T;
+  }
+  return value;
+}
+
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  Object.keys(obj).forEach((k) => {
-    if (obj[k] !== undefined) out[k] = obj[k];
-  });
-  return out;
+  return deepStripUndefined(obj);
 }
 
 // -----------------------------------------------------------------------------
@@ -104,7 +127,11 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
 // -----------------------------------------------------------------------------
 function sanitizeAppConfig(data: AppData, uid: string): Record<string, unknown> {
   const settings: SchoolSettings = {
-    schoolName: clampNonEmpty(data.schoolSettings.schoolName, DEFAULT_SCHOOL_SETTINGS.schoolName, 200),
+    schoolName: clampNonEmpty(
+      data.schoolSettings.schoolName,
+      DEFAULT_SCHOOL_SETTINGS.schoolName,
+      200
+    ),
     schoolSubtitle: clampStr(data.schoolSettings.schoolSubtitle, 200),
     principalName: clampStr(data.schoolSettings.principalName, 200),
     principalNip: clampStr(data.schoolSettings.principalNip, 100),
@@ -160,6 +187,18 @@ function sanitizeAppConfig(data: AppData, uid: string): Record<string, unknown> 
   };
 }
 
+function getConfigComparisonShape(payload: Record<string, unknown>): Record<string, unknown> {
+  return {
+    schoolSettings: payload.schoolSettings,
+    labCounts: payload.labCounts,
+    labStatuses: payload.labStatuses,
+    labNames: payload.labNames,
+    categories: payload.categories,
+    locations: payload.locations,
+    labDeviceTypes: payload.labDeviceTypes,
+  };
+}
+
 function sanitizeLabUnit(unit: LabDeviceUnit, uid: string): Record<string, unknown> {
   return stripUndefined({
     id: toSafeId(unit.id),
@@ -190,7 +229,7 @@ function sanitizeSession(session: InspectionSession, uid: string): Record<string
       unitStatus: pc.unitStatus || 'Aktif',
       overallCondition: pc.overallCondition || 'Belum Diperiksa',
       inspected: Boolean(pc.inspected),
-      components: pc.components || {},
+      components: deepStripUndefined(pc.components || {}),
       note: clampStr(pc.note, 500),
     })
   );
@@ -239,7 +278,9 @@ function sanitizeSchoolItem(item: SchoolInventoryItem, uid: string): Record<stri
     purchaseDate: clampStr(item.purchaseDate, 40),
     fundingSource: clampStr(item.fundingSource, 200),
     purchasePrice:
-      typeof item.purchasePrice === 'number' && Number.isFinite(item.purchasePrice) && item.purchasePrice >= 0
+      typeof item.purchasePrice === 'number' &&
+      Number.isFinite(item.purchasePrice) &&
+      item.purchasePrice >= 0
         ? item.purchasePrice
         : undefined,
     location: clampNonEmpty(item.location, 'Gudang', 200),
@@ -386,7 +427,7 @@ async function commitBatchOps(ops: BatchOp[]): Promise<void> {
 }
 
 // -----------------------------------------------------------------------------
-// Diff-based Real-time Sync Writer (Prevents Quota Waste & Unnecessary Writes)
+// Diff-based Real-time Sync Writer (Awaits Commit & Updates Tracker Atomically)
 // -----------------------------------------------------------------------------
 export async function syncAppDataDiffToFirestore(
   prev: AppData,
@@ -396,18 +437,12 @@ export async function syncAppDataDiffToFirestore(
 ): Promise<void> {
   const ops: BatchOp[] = [];
   const safeUid = toSafeId(uid);
+  const postCommitMutations: (() => void)[] = [];
 
   // 1. Singleton app_config/main
   const nextConfigPayload = sanitizeAppConfig(next, safeUid);
-  const nextConfigHash = JSON.stringify({
-    schoolSettings: nextConfigPayload.schoolSettings,
-    labCounts: nextConfigPayload.labCounts,
-    labStatuses: nextConfigPayload.labStatuses,
-    labNames: nextConfigPayload.labNames,
-    categories: nextConfigPayload.categories,
-    locations: nextConfigPayload.locations,
-    labDeviceTypes: nextConfigPayload.labDeviceTypes,
-  });
+  const nextConfigShape = getConfigComparisonShape(nextConfigPayload);
+  const nextConfigHash = JSON.stringify(nextConfigShape);
 
   if (!tracker.configExists) {
     ops.push({
@@ -419,18 +454,38 @@ export async function syncAppDataDiffToFirestore(
         updatedAt: serverTimestamp(),
       },
     });
+    postCommitMutations.push(() => {
+      tracker.configExists = true;
+      tracker.configHash = nextConfigHash;
+      tracker.configPayload = nextConfigShape;
+    });
   } else if (nextConfigHash !== tracker.configHash) {
+    const changedConfigFields: Record<string, unknown> = {};
+    const prevConfigShape = tracker.configPayload || {};
+    (Object.keys(nextConfigShape) as (keyof typeof nextConfigShape)[]).forEach((key) => {
+      if (JSON.stringify(prevConfigShape[key]) !== JSON.stringify(nextConfigShape[key])) {
+        changedConfigFields[key] = nextConfigShape[key];
+      }
+    });
     ops.push({
       type: 'update',
       ref: doc(db, 'app_config', 'main'),
       data: {
-        ...nextConfigPayload,
+        ...(Object.keys(changedConfigFields).length > 0
+          ? changedConfigFields
+          : { initialized: true }),
+        updatedBy: safeUid,
         updatedAt: serverTimestamp(),
       },
     });
+    postCommitMutations.push(() => {
+      tracker.configExists = true;
+      tracker.configHash = nextConfigHash;
+      tracker.configPayload = nextConfigShape;
+    });
   }
 
-  // Helper to diff array collections
+  // Helper to diff array collections & track post-commit hashes
   const diffArrayCollection = <T>(
     collectionName: string,
     prevArr: T[],
@@ -448,14 +503,26 @@ export async function syncAppDataDiffToFirestore(
     const nextMap = new Map<string, T>();
     nextArr.forEach((item) => nextMap.set(toSafeId(getId(item)), item));
 
-    // Deleted
+    // Deleted documents (check both prevMap and knownMap so Reset All Data deletes everything)
+    const deletedIds = new Set<string>();
     prevMap.forEach((_, docId) => {
       if (!nextMap.has(docId) && knownMap.has(docId)) {
-        ops.push({ type: 'delete', ref: doc(db, collectionName, docId) });
+        deletedIds.add(docId);
       }
     });
+    knownMap.forEach((_, docId) => {
+      if (!nextMap.has(docId)) {
+        deletedIds.add(docId);
+      }
+    });
+    deletedIds.forEach((docId) => {
+      ops.push({ type: 'delete', ref: doc(db, collectionName, docId) });
+      postCommitMutations.push(() => {
+        knownMap.delete(docId);
+      });
+    });
 
-    // Created or Updated
+    // Created or Updated documents
     nextMap.forEach((item, docId) => {
       const sanitized = sanitizer(item, safeUid);
       const nextHash = JSON.stringify(sanitized);
@@ -471,12 +538,33 @@ export async function syncAppDataDiffToFirestore(
             updatedAt: serverTimestamp(),
           },
         });
+        postCommitMutations.push(() => {
+          knownMap.set(docId, nextHash);
+        });
       } else if (nextHash !== prevKnownHash) {
         const prevItem = prevMap.get(docId);
-        const prevSanitized = prevItem ? sanitizer(prevItem, safeUid) : {};
+        let prevSanitized: Record<string, unknown> = {};
+        if (prevItem) {
+          prevSanitized = sanitizer(prevItem, safeUid);
+        } else {
+          try {
+            prevSanitized = JSON.parse(prevKnownHash) as Record<string, unknown>;
+          } catch {
+            prevSanitized = {};
+          }
+        }
+
         const updatePayload = allowedPartialUpdate
           ? allowedPartialUpdate(prevSanitized, sanitized)
-          : sanitized;
+          : (() => {
+              const out: Record<string, unknown> = { ...sanitized };
+              Object.keys(prevSanitized).forEach((k) => {
+                if (!(k in sanitized)) {
+                  out[k] = deleteField();
+                }
+              });
+              return out;
+            })();
 
         ops.push({
           type: 'update',
@@ -486,6 +574,9 @@ export async function syncAppDataDiffToFirestore(
             updatedBy: safeUid,
             updatedAt: serverTimestamp(),
           },
+        });
+        postCommitMutations.push(() => {
+          knownMap.set(docId, nextHash);
         });
       }
     });
@@ -511,7 +602,7 @@ export async function syncAppDataDiffToFirestore(
     tracker.sessions
   );
 
-  // 4. School Inventory (preserve createdBy on update!)
+  // 4. School Inventory (preserve createdBy on update and support clearing optional fields)
   diffArrayCollection(
     'school_inventory',
     prev.schoolInventory,
@@ -525,6 +616,12 @@ export async function syncAppDataDiffToFirestore(
         if (k === 'id' || k === 'code' || k === 'createdBy') return;
         if (JSON.stringify(prevS[k]) !== JSON.stringify(nextS[k])) {
           diff[k] = nextS[k];
+        }
+      });
+      Object.keys(prevS).forEach((k) => {
+        if (k === 'id' || k === 'code' || k === 'createdBy' || k === 'updatedBy') return;
+        if (!(k in nextS)) {
+          diff[k] = deleteField();
         }
       });
       return Object.keys(diff).length > 0 ? diff : { notes: nextS.notes };
@@ -602,6 +699,7 @@ export async function syncAppDataDiffToFirestore(
   );
 
   await commitBatchOps(ops);
+  postCommitMutations.forEach((fn) => fn());
 }
 
 export async function uploadFullDatabaseToFirestore(
@@ -630,14 +728,175 @@ export async function uploadFullDatabaseToFirestore(
   await syncAppDataDiffToFirestore(emptyPrev, data, uid, tracker);
 }
 
+export interface UnmigratedLocalSummary {
+  sessions: number;
+  schoolInventory: number;
+  labUnits: number;
+  inventoryLogs: number;
+  inventoryHistory: number;
+  quantityChangeLogs: number;
+  itemLoans: number;
+  labLoans: number;
+  total: number;
+}
+
+export function computeUnmigratedLocalSummary(
+  localData: AppData,
+  cloudData: AppData
+): UnmigratedLocalSummary {
+  const cloudSessionKeys = new Set(Object.keys(cloudData.sessions || {}));
+  const cloudSchoolIds = new Set(cloudData.schoolInventory.map((i) => i.id));
+  const cloudSchoolCodes = new Set(cloudData.schoolInventory.map((i) => i.code.toLowerCase()));
+  const cloudUnitIds = new Set(cloudData.labUnits.map((u) => u.id));
+  const cloudUnitCodes = new Set(cloudData.labUnits.map((u) => u.code.toLowerCase()));
+  const cloudInvLogIds = new Set(cloudData.inventoryLogs.map((l) => l.id));
+  const cloudInvHistIds = new Set(cloudData.inventoryHistory.map((h) => h.id));
+  const cloudQtyLogIds = new Set(cloudData.quantityChangeLogs.map((q) => q.id));
+  const cloudItemLoanIds = new Set(cloudData.itemLoans.map((l) => l.id));
+  const cloudItemLoanNos = new Set(cloudData.itemLoans.map((l) => l.transactionNo.toLowerCase()));
+  const cloudLabLoanIds = new Set(cloudData.labLoans.map((l) => l.id));
+  const cloudLabLoanNos = new Set(cloudData.labLoans.map((l) => l.bookingNo.toLowerCase()));
+
+  const sessions = Object.keys(localData.sessions || {}).filter(
+    (k) => !cloudSessionKeys.has(k)
+  ).length;
+  const schoolInventory = (localData.schoolInventory || []).filter(
+    (i) => !cloudSchoolIds.has(i.id) && !cloudSchoolCodes.has(i.code.toLowerCase())
+  ).length;
+  const labUnits = (localData.labUnits || []).filter(
+    (u) => !cloudUnitIds.has(u.id) && !cloudUnitCodes.has(u.code.toLowerCase())
+  ).length;
+  const inventoryLogs = (localData.inventoryLogs || []).filter(
+    (l) => !cloudInvLogIds.has(l.id)
+  ).length;
+  const inventoryHistory = (localData.inventoryHistory || []).filter(
+    (h) => !cloudInvHistIds.has(h.id)
+  ).length;
+  const quantityChangeLogs = (localData.quantityChangeLogs || []).filter(
+    (q) => !cloudQtyLogIds.has(q.id)
+  ).length;
+  const itemLoans = (localData.itemLoans || []).filter(
+    (l) => !cloudItemLoanIds.has(l.id) && !cloudItemLoanNos.has(l.transactionNo.toLowerCase())
+  ).length;
+  const labLoans = (localData.labLoans || []).filter(
+    (l) => !cloudLabLoanIds.has(l.id) && !cloudLabLoanNos.has(l.bookingNo.toLowerCase())
+  ).length;
+
+  return {
+    sessions,
+    schoolInventory,
+    labUnits,
+    inventoryLogs,
+    inventoryHistory,
+    quantityChangeLogs,
+    itemLoans,
+    labLoans,
+    total:
+      sessions +
+      schoolInventory +
+      labUnits +
+      inventoryLogs +
+      inventoryHistory +
+      quantityChangeLogs +
+      itemLoans +
+      labLoans,
+  };
+}
+
+export async function mergeLocalDataIntoFirestore(
+  localData: AppData,
+  cloudData: AppData,
+  uid: string,
+  tracker: RemoteSyncTracker
+): Promise<{ mergedData: AppData; migratedCount: number }> {
+  const cloudSchoolIds = new Set(cloudData.schoolInventory.map((i) => i.id));
+  const cloudSchoolCodes = new Set(cloudData.schoolInventory.map((i) => i.code.toLowerCase()));
+  const cloudUnitIds = new Set(cloudData.labUnits.map((u) => u.id));
+  const cloudUnitCodes = new Set(cloudData.labUnits.map((u) => u.code.toLowerCase()));
+  const cloudInvLogIds = new Set(cloudData.inventoryLogs.map((l) => l.id));
+  const cloudInvHistIds = new Set(cloudData.inventoryHistory.map((h) => h.id));
+  const cloudQtyLogIds = new Set(cloudData.quantityChangeLogs.map((q) => q.id));
+  const cloudItemLoanIds = new Set(cloudData.itemLoans.map((l) => l.id));
+  const cloudItemLoanNos = new Set(cloudData.itemLoans.map((l) => l.transactionNo.toLowerCase()));
+  const cloudLabLoanIds = new Set(cloudData.labLoans.map((l) => l.id));
+  const cloudLabLoanNos = new Set(cloudData.labLoans.map((l) => l.bookingNo.toLowerCase()));
+
+  let migratedCount = 0;
+
+  const mergedSessions: Record<string, InspectionSession> = { ...cloudData.sessions };
+  Object.entries(localData.sessions || {}).forEach(([k, v]) => {
+    if (!mergedSessions[k]) {
+      mergedSessions[k] = v;
+      migratedCount++;
+    }
+  });
+
+  const addedSchool = (localData.schoolInventory || []).filter(
+    (i) => !cloudSchoolIds.has(i.id) && !cloudSchoolCodes.has(i.code.toLowerCase())
+  );
+  migratedCount += addedSchool.length;
+
+  const addedUnits = (localData.labUnits || []).filter(
+    (u) => !cloudUnitIds.has(u.id) && !cloudUnitCodes.has(u.code.toLowerCase())
+  );
+  migratedCount += addedUnits.length;
+
+  const addedInvLogs = (localData.inventoryLogs || []).filter((l) => !cloudInvLogIds.has(l.id));
+  migratedCount += addedInvLogs.length;
+
+  const addedInvHist = (localData.inventoryHistory || []).filter(
+    (h) => !cloudInvHistIds.has(h.id)
+  );
+  migratedCount += addedInvHist.length;
+
+  const addedQtyLogs = (localData.quantityChangeLogs || []).filter(
+    (q) => !cloudQtyLogIds.has(q.id)
+  );
+  migratedCount += addedQtyLogs.length;
+
+  const addedItemLoans = (localData.itemLoans || []).filter(
+    (l) => !cloudItemLoanIds.has(l.id) && !cloudItemLoanNos.has(l.transactionNo.toLowerCase())
+  );
+  migratedCount += addedItemLoans.length;
+
+  const addedLabLoans = (localData.labLoans || []).filter(
+    (l) => !cloudLabLoanIds.has(l.id) && !cloudLabLoanNos.has(l.bookingNo.toLowerCase())
+  );
+  migratedCount += addedLabLoans.length;
+
+  const mergedUnits = [...cloudData.labUnits, ...addedUnits];
+  const mergedData: AppData = {
+    ...cloudData,
+    sessions: mergedSessions,
+    labUnits: mergedUnits,
+    labCounts:
+      addedUnits.length > 0
+        ? computeLabCountsFromUnits(mergedUnits, cloudData.labCounts)
+        : cloudData.labCounts,
+    schoolInventory: [...cloudData.schoolInventory, ...addedSchool],
+    inventoryLogs: [...cloudData.inventoryLogs, ...addedInvLogs],
+    inventoryHistory: [...cloudData.inventoryHistory, ...addedInvHist],
+    quantityChangeLogs: [...cloudData.quantityChangeLogs, ...addedQtyLogs],
+    itemLoans: [...cloudData.itemLoans, ...addedItemLoans],
+    labLoans: [...cloudData.labLoans, ...addedLabLoans],
+    categories: Array.from(new Set([...cloudData.categories, ...(localData.categories || [])])),
+    locations: Array.from(new Set([...cloudData.locations, ...(localData.locations || [])])),
+    labDeviceTypes: Array.from(
+      new Set([...cloudData.labDeviceTypes, ...(localData.labDeviceTypes || [])])
+    ),
+  };
+
+  if (migratedCount > 0) {
+    await syncAppDataDiffToFirestore(cloudData, mergedData, uid, tracker);
+  }
+  return { mergedData, migratedCount };
+}
+
 // -----------------------------------------------------------------------------
 // Real-time Firestore Listener Manager
 // -----------------------------------------------------------------------------
 export interface CloudListenerCallbacks {
-  onConfigSnapshot: (
-    configExists: boolean,
-    partial?: Partial<AppData>
-  ) => void;
+  onConfigSnapshot: (configExists: boolean, partial?: Partial<AppData>) => void;
   onLabUnitsSnapshot: (units: LabDeviceUnit[]) => void;
   onSessionsSnapshot: (sessions: Record<string, InspectionSession>) => void;
   onSchoolInventorySnapshot: (items: SchoolInventoryItem[]) => void;
@@ -647,6 +906,7 @@ export interface CloudListenerCallbacks {
   onItemLoansSnapshot: (loans: ItemLoan[]) => void;
   onLabLoansSnapshot: (loans: LabLoan[]) => void;
   onSyncReady: () => void;
+  onListenerError?: (error: unknown, path: string) => void;
 }
 
 export function subscribeToCloudDatabase(
@@ -655,6 +915,11 @@ export function subscribeToCloudDatabase(
   callbacks: CloudListenerCallbacks
 ): () => void {
   const safeUid = toSafeId(uid);
+  let disposed = false;
+  let configResolved = false;
+  let offlineFallbackActive = false;
+  let cachedConfigSnapshot: { exists: boolean; data?: Record<string, unknown> } | null = null;
+
   const loadedFlags = {
     config: false,
     units: false,
@@ -667,52 +932,134 @@ export function subscribeToCloudDatabase(
     labLoans: false,
   };
   let notifiedReady = false;
-  const markLoaded = (key: keyof typeof loadedFlags) => {
-    loadedFlags[key] = true;
-    if (!notifiedReady && Object.values(loadedFlags).every(Boolean)) {
+  const checkAndNotifyReady = () => {
+    if (disposed || notifiedReady) return;
+    if (configResolved && Object.values(loadedFlags).every(Boolean)) {
       notifiedReady = true;
       callbacks.onSyncReady();
     }
   };
 
-  const unsubs: (() => void)[] = [];
+  // Buffer collection snapshots arriving before app_config/main resolves from server
+  const bufferedFlushes: Partial<
+    Record<keyof typeof loadedFlags, { isFromServer: boolean; flush: () => void }>
+  > = {};
 
-  // 1. app_config/main
+  const applyOrBuffer = (
+    key: keyof typeof loadedFlags,
+    hasItems: boolean,
+    isFromServer: boolean,
+    applyFn: () => void
+  ) => {
+    if (disposed) return;
+    if (!configResolved) {
+      bufferedFlushes[key] = {
+        isFromServer,
+        flush: () => {
+          if (tracker.configExists || hasItems) {
+            applyFn();
+          }
+          loadedFlags[key] = isFromServer || offlineFallbackActive;
+        },
+      };
+      return;
+    }
+    if (tracker.configExists || hasItems) {
+      applyFn();
+    }
+    if (isFromServer || offlineFallbackActive) {
+      loadedFlags[key] = true;
+    }
+    checkAndNotifyReady();
+  };
+
+  const handleListenerErr = (
+    err: unknown,
+    operationType: OperationType,
+    path: string
+  ) => {
+    buildFirestoreErrorInfo(err, operationType, path);
+    if (!disposed) {
+      callbacks.onListenerError?.(err, path);
+    }
+  };
+
+  const commitConfig = (exists: boolean, raw?: Record<string, unknown>) => {
+    if (exists && raw) {
+      const shape: Record<string, unknown> = {
+        schoolSettings: raw.schoolSettings as SchoolSettings,
+        labCounts: raw.labCounts as Record<LabId, number>,
+        labStatuses: raw.labStatuses as Record<LabId, LabAvailabilityStatus>,
+        labNames: raw.labNames as Record<LabId, string>,
+        categories: Array.isArray(raw.categories)
+          ? raw.categories
+          : [...DEFAULT_CATEGORIES],
+        locations: Array.isArray(raw.locations) ? raw.locations : [...DEFAULT_LOCATIONS],
+        labDeviceTypes: Array.isArray(raw.labDeviceTypes)
+          ? raw.labDeviceTypes
+          : [...DEFAULT_LAB_DEVICE_TYPES],
+      };
+      tracker.configExists = true;
+      tracker.configPayload = shape;
+      tracker.configHash = JSON.stringify(shape);
+      callbacks.onConfigSnapshot(true, shape as Partial<AppData>);
+    } else {
+      tracker.configExists = false;
+      tracker.configPayload = null;
+      tracker.configHash = '';
+      callbacks.onConfigSnapshot(false);
+    }
+
+    configResolved = true;
+    loadedFlags.config = true;
+    (Object.keys(bufferedFlushes) as (keyof typeof loadedFlags)[]).forEach((k) => {
+      const entry = bufferedFlushes[k];
+      if (entry) {
+        delete bufferedFlushes[k];
+        entry.flush();
+      }
+    });
+    checkAndNotifyReady();
+  };
+
+  const unsubs: (() => void)[] = [];
+  // Offline fallback: if Firebase server does not respond within 2.8s (offline device),
+  // proceed with persistent local cache so app stays usable and reconciles once reconnected.
+  const offlineFallbackTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
+    if (disposed || notifiedReady) return;
+    offlineFallbackActive = true;
+    if (!configResolved) {
+      if (cachedConfigSnapshot) {
+        commitConfig(cachedConfigSnapshot.exists, cachedConfigSnapshot.data);
+      } else {
+        commitConfig(false);
+      }
+    }
+    (Object.keys(loadedFlags) as (keyof typeof loadedFlags)[]).forEach((k) => {
+      loadedFlags[k] = true;
+    });
+    checkAndNotifyReady();
+  }, 2800);
+
+  // 1. app_config/main (includeMetadataChanges guarantees server-fresh confirmation on startup)
   unsubs.push(
     onSnapshot(
       doc(db, 'app_config', 'main'),
+      { includeMetadataChanges: true },
       (snap) => {
-        if (snap.exists()) {
-          const raw = snap.data();
-          tracker.configExists = true;
-          tracker.configHash = JSON.stringify({
-            schoolSettings: raw.schoolSettings,
-            labCounts: raw.labCounts,
-            labStatuses: raw.labStatuses,
-            labNames: raw.labNames,
-            categories: raw.categories,
-            locations: raw.locations,
-            labDeviceTypes: raw.labDeviceTypes,
-          });
-          callbacks.onConfigSnapshot(true, {
-            schoolSettings: raw.schoolSettings as SchoolSettings,
-            labCounts: raw.labCounts as Record<LabId, number>,
-            labStatuses: raw.labStatuses as Record<LabId, LabAvailabilityStatus>,
-            labNames: raw.labNames as Record<LabId, string>,
-            categories: Array.isArray(raw.categories) ? raw.categories : [...DEFAULT_CATEGORIES],
-            locations: Array.isArray(raw.locations) ? raw.locations : [...DEFAULT_LOCATIONS],
-            labDeviceTypes: Array.isArray(raw.labDeviceTypes)
-              ? raw.labDeviceTypes
-              : [...DEFAULT_LAB_DEVICE_TYPES],
-          });
-        } else {
-          tracker.configExists = false;
-          tracker.configHash = '';
-          callbacks.onConfigSnapshot(false);
+        if (disposed) return;
+
+        if (snap.metadata.fromCache && !offlineFallbackActive) {
+          cachedConfigSnapshot = {
+            exists: snap.exists(),
+            data: snap.exists() ? snap.data() : undefined,
+          };
+          return;
         }
-        markLoaded('config');
+
+        commitConfig(snap.exists(), snap.exists() ? snap.data() : undefined);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'app_config/main')
+      (err) => handleListenerErr(err, OperationType.GET, 'app_config/main')
     )
   );
 
@@ -720,6 +1067,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'lab_units'), limit(500)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: LabDeviceUnit[] = snap.docs.map((d) => {
@@ -745,10 +1093,11 @@ export function subscribeToCloudDatabase(
           return unit;
         });
         tracker.labUnits = nextMap;
-        callbacks.onLabUnitsSnapshot(list);
-        markLoaded('units');
+        applyOrBuffer('units', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onLabUnitsSnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'lab_units')
+      (err) => handleListenerErr(err, OperationType.LIST, 'lab_units')
     )
   );
 
@@ -756,6 +1105,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'inspection_sessions'), orderBy('updatedAt', 'desc'), limit(200)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const sessionsRecord: Record<string, InspectionSession> = {};
@@ -781,10 +1131,11 @@ export function subscribeToCloudDatabase(
           sessionsRecord[sess.sessionKey] = sess;
         });
         tracker.sessions = nextMap;
-        callbacks.onSessionsSnapshot(sessionsRecord);
-        markLoaded('sessions');
+        applyOrBuffer('sessions', snap.docs.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onSessionsSnapshot(sessionsRecord);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'inspection_sessions')
+      (err) => handleListenerErr(err, OperationType.LIST, 'inspection_sessions')
     )
   );
 
@@ -792,6 +1143,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'school_inventory'), limit(500)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: SchoolInventoryItem[] = snap.docs.map((d) => {
@@ -821,10 +1173,11 @@ export function subscribeToCloudDatabase(
           return item;
         });
         tracker.schoolInventory = nextMap;
-        callbacks.onSchoolInventorySnapshot(list);
-        markLoaded('school');
+        applyOrBuffer('school', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onSchoolInventorySnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'school_inventory')
+      (err) => handleListenerErr(err, OperationType.LIST, 'school_inventory')
     )
   );
 
@@ -832,6 +1185,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'inventory_logs'), orderBy('createdAt', 'desc'), limit(300)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: InventoryLog[] = snap.docs.map((d) => {
@@ -855,10 +1209,11 @@ export function subscribeToCloudDatabase(
           return log;
         });
         tracker.inventoryLogs = nextMap;
-        callbacks.onInventoryLogsSnapshot(list);
-        markLoaded('invLogs');
+        applyOrBuffer('invLogs', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onInventoryLogsSnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'inventory_logs')
+      (err) => handleListenerErr(err, OperationType.LIST, 'inventory_logs')
     )
   );
 
@@ -866,6 +1221,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'inventory_history'), orderBy('createdAt', 'desc'), limit(400)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: InventoryChangeLog[] = snap.docs.map((d) => {
@@ -887,10 +1243,11 @@ export function subscribeToCloudDatabase(
           return log;
         });
         tracker.inventoryHistory = nextMap;
-        callbacks.onInventoryHistorySnapshot(list);
-        markLoaded('invHist');
+        applyOrBuffer('invHist', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onInventoryHistorySnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'inventory_history')
+      (err) => handleListenerErr(err, OperationType.LIST, 'inventory_history')
     )
   );
 
@@ -898,6 +1255,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'quantity_change_logs'), orderBy('createdAt', 'desc'), limit(400)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: InventoryQuantityChangeLog[] = snap.docs.map((d) => {
@@ -923,10 +1281,11 @@ export function subscribeToCloudDatabase(
           return log;
         });
         tracker.quantityChangeLogs = nextMap;
-        callbacks.onQuantityChangeLogsSnapshot(list);
-        markLoaded('qtyLogs');
+        applyOrBuffer('qtyLogs', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onQuantityChangeLogsSnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'quantity_change_logs')
+      (err) => handleListenerErr(err, OperationType.LIST, 'quantity_change_logs')
     )
   );
 
@@ -934,6 +1293,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'item_loans'), orderBy('createdAt', 'desc'), limit(300)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: ItemLoan[] = snap.docs.map((d) => {
@@ -967,10 +1327,11 @@ export function subscribeToCloudDatabase(
           return loan;
         });
         tracker.itemLoans = nextMap;
-        callbacks.onItemLoansSnapshot(list);
-        markLoaded('itemLoans');
+        applyOrBuffer('itemLoans', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onItemLoansSnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'item_loans')
+      (err) => handleListenerErr(err, OperationType.LIST, 'item_loans')
     )
   );
 
@@ -978,6 +1339,7 @@ export function subscribeToCloudDatabase(
   unsubs.push(
     onSnapshot(
       query(collection(db, 'lab_loans'), orderBy('createdAt', 'desc'), limit(300)),
+      { includeMetadataChanges: true },
       (snap) => {
         const nextMap = new Map<string, string>();
         const list: LabLoan[] = snap.docs.map((d) => {
@@ -1006,14 +1368,17 @@ export function subscribeToCloudDatabase(
           return booking;
         });
         tracker.labLoans = nextMap;
-        callbacks.onLabLoansSnapshot(list);
-        markLoaded('labLoans');
+        applyOrBuffer('labLoans', list.length > 0, !snap.metadata.fromCache, () => {
+          callbacks.onLabLoansSnapshot(list);
+        });
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'lab_loans')
+      (err) => handleListenerErr(err, OperationType.LIST, 'lab_loans')
     )
   );
 
   return () => {
+    disposed = true;
+    clearTimeout(offlineFallbackTimer);
     unsubs.forEach((u) => u());
   };
 }

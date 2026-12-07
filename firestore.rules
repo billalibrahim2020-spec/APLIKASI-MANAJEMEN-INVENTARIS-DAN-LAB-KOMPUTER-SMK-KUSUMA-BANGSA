@@ -22,8 +22,19 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedGoogle() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider != 'password';
+    }
+
+    function isPasswordAccount() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isVerifiedGoogle() || isPasswordAccount();
     }
 
     function isOwner(userId) {
@@ -35,10 +46,16 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'billalibrahim2020@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return (isVerifiedGoogle() && request.auth.token.email == 'billalibrahim2020@gmail.com') ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isLabkomBootstrapCaller(userId) {
+      return isPasswordAccount() &&
+        request.auth.uid == userId &&
+        request.auth.token.email == 'labkom@smkkusumabangsa.internal' &&
+        !exists(/databases/$(database)/documents/admins_meta/labkom_bootstrap) &&
+        existsAfter(/databases/$(database)/documents/admins_meta/labkom_bootstrap);
     }
 
     function hasActiveStaffDoc() {
@@ -139,6 +156,30 @@ service cloud.firestore {
         isValidRole(data.role) &&
         data.active is bool &&
         isValidId(data.inviteId);
+    }
+
+    function isValidStaffAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'username', 'email', 'fullName', 'role', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'email', 'fullName', 'role', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isNonEmptyStr(data.username, 60) &&
+        data.username.matches('^[a-zA-Z0-9._\\-]+$') &&
+        isNonEmptyStr(data.email, 200) &&
+        isNonEmptyStr(data.fullName, 200) &&
+        isValidRole(data.role) &&
+        data.active is bool &&
+        isValidId(data.createdBy);
+    }
+
+    function isValidBootstrapLock(data, metaId) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'email', 'createdAt', 'updatedAt']) &&
+        metaId == 'labkom_bootstrap' &&
+        data.id == 'labkom_bootstrap' &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.email == 'labkom@smkkusumabangsa.internal';
     }
 
     function isValidAppConfig(data) {
@@ -472,8 +513,11 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
-        validCreateTimestamps(incoming()) &&
-        (isAdmin() || (isOwner(userId) && incoming().role == 'Viewer'));
+        validCreateTimestamps(incoming()) && (
+          isAdmin() ||
+          isLabkomBootstrapCaller(userId) ||
+          (isOwner(userId) && incoming().role == 'Viewer')
+        );
       allow update: if isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         validUpdateTimestamps(incoming()) && (
@@ -490,19 +534,38 @@ service cloud.firestore {
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isAdmin() && isValidAdminRole(incoming(), userId) && validCreateTimestamps(incoming());
+      allow create: if isValidId(userId) && isValidAdminRole(incoming(), userId) && validCreateTimestamps(incoming()) && (
+        isAdmin() || (
+          isLabkomBootstrapCaller(userId) &&
+          incoming().grantedBy == userId &&
+          incoming().email == 'labkom@smkkusumabangsa.internal'
+        )
+      );
       allow update: if isValidId(userId) && isAdmin() && isValidAdminRole(incoming(), userId) && validUpdateTimestamps(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'grantedBy', 'updatedAt']);
       allow delete: if isValidId(userId) && isAdmin();
     }
 
+    match /admins_meta/{metaId} {
+      allow get: if metaId == 'labkom_bootstrap' && isAdmin();
+      allow list: if false;
+      allow create: if metaId == 'labkom_bootstrap' &&
+        isPasswordAccount() &&
+        request.auth.token.email == 'labkom@smkkusumabangsa.internal' &&
+        !exists(/databases/$(database)/documents/admins_meta/labkom_bootstrap) &&
+        isValidBootstrapLock(incoming(), metaId) &&
+        validCreateTimestamps(incoming()) &&
+        existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid));
+      allow update, delete: if false;
+    }
+
     match /staff_invites/{inviteId} {
       allow get: if isValidId(inviteId) && (
         isAdmin() ||
-        (isVerified() && existing().email == request.auth.token.email)
+        (isVerifiedGoogle() && existing().email == request.auth.token.email)
       );
       allow list: if isAdmin() || (
-        isVerified() &&
+        isVerifiedGoogle() &&
         existing().email == request.auth.token.email
       );
       allow create: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming(), inviteId) && validCreateTimestamps(incoming());
@@ -516,7 +579,8 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(userId) && isValidStaffMember(incoming(), userId) && validCreateTimestamps(incoming()) && (
         isAdmin() || (
-          isOwner(userId) &&
+          isVerifiedGoogle() &&
+          request.auth.uid == userId &&
           incoming().email == request.auth.token.email &&
           incoming().active == true &&
           exists(/databases/$(database)/documents/staff_invites/$(incoming().inviteId)) &&
@@ -529,6 +593,24 @@ service cloud.firestore {
         isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'active', 'updatedAt'])
       );
       allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /staff_accounts/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidStaffAccount(incoming(), userId) && validCreateTimestamps(incoming()) && (
+        isAdmin() || (
+          isLabkomBootstrapCaller(userId) &&
+          incoming().username == 'labkom' &&
+          incoming().email == 'labkom@smkkusumabangsa.internal' &&
+          incoming().role == 'Admin' &&
+          incoming().active == true &&
+          incoming().createdBy == userId
+        )
+      );
+      allow update: if isValidId(userId) && isAdmin() && isValidStaffAccount(incoming(), userId) && validUpdateTimestamps(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'active', 'updatedAt']);
+      allow delete: if isValidId(userId) && isAdmin() && existing().username != 'labkom';
     }
 
     match /app_config/{configId} {

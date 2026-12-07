@@ -507,16 +507,32 @@ export function saveDatabase(data: AppData): boolean {
   }
 }
 
+export function readLegacyLocalDatabase(): AppData | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return loadDatabase();
+  } catch {
+    return null;
+  }
+}
+
 export function loadAuth(): AuthSession | null {
   try {
     const raw = localStorage.getItem(AUTH_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AuthSession;
-    if (parsed && parsed.loggedIn) {
+    // Prevent legacy non-cloud localStorage sessions from silently bypassing Firebase Auth across reloads
+    if (parsed && parsed.loggedIn && parsed.isCloudAuth === true) {
       return {
         ...parsed,
         role: parsed.role || 'Admin',
       };
+    }
+    if (parsed && parsed.loggedIn && !parsed.isCloudAuth) {
+      localStorage.removeItem(AUTH_KEY);
     }
   } catch {
     return null;
@@ -525,7 +541,11 @@ export function loadAuth(): AuthSession | null {
 }
 
 export function saveAuth(auth: AuthSession): void {
-  localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+  if (auth.isCloudAuth) {
+    localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+  } else {
+    localStorage.removeItem(AUTH_KEY);
+  }
 }
 
 export function clearAuth(): void {

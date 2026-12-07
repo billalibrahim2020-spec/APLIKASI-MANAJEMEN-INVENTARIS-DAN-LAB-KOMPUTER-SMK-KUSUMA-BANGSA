@@ -349,6 +349,16 @@ export interface StaffInviteRecord {
   invitedBy: string;
 }
 
+export interface StaffAccountRecord {
+  uid: string;
+  username: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  active: boolean;
+  createdBy: string;
+}
+
 export interface AuthSession {
   loggedIn: boolean;
   username: string;

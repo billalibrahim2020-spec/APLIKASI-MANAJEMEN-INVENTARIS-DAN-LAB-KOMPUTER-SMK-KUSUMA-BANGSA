@@ -7,6 +7,7 @@ import {
   LabConfig,
   LabId,
   SchoolSettings,
+  StaffAccountRecord,
   StaffInviteRecord,
   UserRole,
 } from '../types';
@@ -251,9 +252,18 @@ interface SettingsAppProps {
   appData: AppData;
   isCloudAdmin?: boolean;
   staffInvites?: StaffInviteRecord[];
+  staffAccounts?: StaffAccountRecord[];
   onAddStaffInvite?: (email: string, fullName: string, role: UserRole) => Promise<void>;
   onToggleStaffInvite?: (inviteId: string, nextActive: boolean) => Promise<void>;
   onDeleteStaffInvite?: (inviteId: string) => Promise<void>;
+  onCreateStaffAccount?: (payload: {
+    username: string;
+    password: string;
+    fullName: string;
+    role: UserRole;
+  }) => Promise<boolean>;
+  onToggleStaffAccount?: (account: StaffAccountRecord, nextActive: boolean) => Promise<void>;
+  onDeleteStaffAccount?: (account: StaffAccountRecord) => Promise<void>;
   onUpdateSchoolSettings: (settings: SchoolSettings) => void;
   onAddUser: (user: Omit<AppUserAccount, 'id'>) => void;
   onToggleUser: (userId: string) => void;
@@ -265,9 +275,13 @@ export function SettingsAppView({
   appData,
   isCloudAdmin = false,
   staffInvites = [],
+  staffAccounts = [],
   onAddStaffInvite,
   onToggleStaffInvite,
   onDeleteStaffInvite,
+  onCreateStaffAccount,
+  onToggleStaffAccount,
+  onDeleteStaffAccount,
   onUpdateSchoolSettings,
   onAddUser,
   onToggleUser,
@@ -279,11 +293,13 @@ export function SettingsAppView({
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<UserRole>('Petugas Lab');
+  const [accountSubmitting, setAccountSubmitting] = useState(false);
 
   // Cloud Google account invitation fields
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [inviteRole, setInviteRole] = useState<UserRole>('Petugas Lab');
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
 
   useEffect(() => {
     setSettings(appData.schoolSettings);
@@ -294,9 +310,28 @@ export function SettingsAppView({
     onUpdateSchoolSettings(settings);
   };
 
-  const handleCreateUser = (e: FormEvent) => {
+  const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password || !fullName.trim()) return;
+    if (!username.trim() || !password || !fullName.trim() || accountSubmitting) return;
+    if (onCreateStaffAccount) {
+      setAccountSubmitting(true);
+      try {
+        const ok = await onCreateStaffAccount({
+          username: username.trim(),
+          password,
+          fullName: fullName.trim(),
+          role,
+        });
+        if (ok) {
+          setUsername('');
+          setPassword('');
+          setFullName('');
+        }
+      } finally {
+        setAccountSubmitting(false);
+      }
+      return;
+    }
     onAddUser({
       username: username.trim(),
       password,
@@ -309,12 +344,17 @@ export function SettingsAppView({
     setFullName('');
   };
 
-  const handleCreateInvite = (e: FormEvent) => {
+  const handleCreateInvite = async (e: FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail.trim() || !inviteName.trim() || !onAddStaffInvite) return;
-    void onAddStaffInvite(inviteEmail.trim(), inviteName.trim(), inviteRole);
-    setInviteEmail('');
-    setInviteName('');
+    if (!inviteEmail.trim() || !inviteName.trim() || !onAddStaffInvite || inviteSubmitting) return;
+    setInviteSubmitting(true);
+    try {
+      await onAddStaffInvite(inviteEmail.trim(), inviteName.trim(), inviteRole);
+      setInviteEmail('');
+      setInviteName('');
+    } finally {
+      setInviteSubmitting(false);
+    }
   };
 
   return (
@@ -449,9 +489,10 @@ export function SettingsAppView({
             </select>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold"
+              disabled={inviteSubmitting}
+              className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-semibold"
             >
-              + Tambah Email Google
+              {inviteSubmitting ? 'Menyimpan...' : '+ Tambah Email Google'}
             </button>
           </form>
 
@@ -526,112 +567,188 @@ export function SettingsAppView({
           <Users className="w-5 h-5 text-blue-700" />
           <div>
             <h3 className="font-bold text-slate-900 text-base">
-              Pengaturan Hak Akses Pengguna
+              Pengaturan Hak Akses Pengguna (Username &amp; Password)
             </h3>
             <p className="text-xs text-slate-500">
-              Kelola akun petugas laboratorium dan hak aksesnya (Admin, Petugas Lab, atau Viewer)
+              Kelola akun petugas laboratorium untuk login lintas perangkat secara real-time (Admin,
+              Petugas Lab, atau Viewer)
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-5 gap-3">
-          <input
-            type="text"
-            required
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            placeholder="Nama lengkap"
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
-          />
-          <input
-            type="text"
-            required
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="Username login"
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
-          />
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
-          />
-          <select
-            value={role}
-            onChange={(e) => setRole(e.target.value as UserRole)}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50"
-          >
-            <option value="Admin">Admin</option>
-            <option value="Petugas Lab">Petugas Lab</option>
-            <option value="Viewer">Viewer</option>
-          </select>
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold"
-          >
-            + Tambah Akun
-          </button>
-        </form>
+        {onCreateStaffAccount && !isCloudAdmin ? (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            Hanya akun dengan hak akses <strong>Admin</strong> yang dapat menambahkan,
+            menonaktifkan, atau menghapus akun pengguna.
+          </div>
+        ) : (
+          <>
+            <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+              <input
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Nama lengkap"
+                className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
+              />
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Username login"
+                className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password (min. 6 karakter)"
+                className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50"
+              />
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+                className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50"
+              >
+                <option value="Admin">Admin</option>
+                <option value="Petugas Lab">Petugas Lab</option>
+                <option value="Viewer">Viewer</option>
+              </select>
+              <button
+                type="submit"
+                disabled={accountSubmitting}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white text-xs font-semibold"
+              >
+                {accountSubmitting ? 'Menyimpan...' : '+ Tambah Akun'}
+              </button>
+            </form>
 
-        <div className="overflow-x-auto border border-slate-200 rounded-xl">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
-              <tr>
-                <th className="py-2.5 px-4">Nama Lengkap</th>
-                <th className="py-2.5 px-4">Username</th>
-                <th className="py-2.5 px-4">Hak Akses</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {appData.userAccounts.map((u) => (
-                <tr key={u.id}>
-                  <td className="py-2.5 px-4 font-semibold">{u.fullName}</td>
-                  <td className="py-2.5 px-4 font-mono">{u.username}</td>
-                  <td className="py-2.5 px-4 font-semibold text-blue-800">{u.role}</td>
-                  <td className="py-2.5 px-4">
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                        u.active
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {u.active ? 'Aktif' : 'Nonaktif'}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-4 text-right space-x-1">
-                    {u.username !== 'labkom' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onToggleUser(u.id)}
-                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
-                        >
-                          {u.active ? 'Nonaktifkan' : 'Aktifkan'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteUser(u.id)}
-                          className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold"
-                        >
-                          Hapus
-                        </button>
-                      </>
-                    )}
-                    {u.username === 'labkom' && (
-                      <span className="text-[11px] text-slate-400">Akun Utama</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-4">Nama Lengkap</th>
+                    <th className="py-2.5 px-4">Username</th>
+                    <th className="py-2.5 px-4">Hak Akses</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {onCreateStaffAccount ? (
+                    <>
+                      {!staffAccounts.some((acc) => acc.username === 'labkom') && (
+                        <tr>
+                          <td className="py-2.5 px-4 font-semibold">Administrator Labkom</td>
+                          <td className="py-2.5 px-4 font-mono">labkom</td>
+                          <td className="py-2.5 px-4 font-semibold text-blue-800">Admin</td>
+                          <td className="py-2.5 px-4">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                              Aktif
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <span className="text-[11px] text-slate-400">Akun Utama</span>
+                          </td>
+                        </tr>
+                      )}
+                      {staffAccounts.map((acc) => (
+                        <tr key={acc.uid}>
+                          <td className="py-2.5 px-4 font-semibold">{acc.fullName}</td>
+                          <td className="py-2.5 px-4 font-mono">{acc.username}</td>
+                          <td className="py-2.5 px-4 font-semibold text-blue-800">{acc.role}</td>
+                          <td className="py-2.5 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                acc.active
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {acc.active ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right space-x-1">
+                            {acc.username !== 'labkom' ? (
+                              <>
+                                {onToggleStaffAccount && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void onToggleStaffAccount(acc, !acc.active)}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                                  >
+                                    {acc.active ? 'Nonaktifkan' : 'Aktifkan'}
+                                  </button>
+                                )}
+                                {onDeleteStaffAccount && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void onDeleteStaffAccount(acc)}
+                                    className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold"
+                                  >
+                                    Hapus
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Akun Utama</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </>
+                  ) : (
+                    appData.userAccounts.map((u) => (
+                      <tr key={u.id}>
+                        <td className="py-2.5 px-4 font-semibold">{u.fullName}</td>
+                        <td className="py-2.5 px-4 font-mono">{u.username}</td>
+                        <td className="py-2.5 px-4 font-semibold text-blue-800">{u.role}</td>
+                        <td className="py-2.5 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                              u.active
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {u.active ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right space-x-1">
+                          {u.username !== 'labkom' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onToggleUser(u.id)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                              >
+                                {u.active ? 'Nonaktifkan' : 'Aktifkan'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteUser(u.id)}
+                                className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold"
+                              >
+                                Hapus
+                              </button>
+                            </>
+                          )}
+                          {u.username === 'labkom' && (
+                            <span className="text-[11px] text-slate-400">Akun Utama</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Quick Backup Link */}
