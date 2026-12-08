@@ -133,4 +133,29 @@ export const DIRTY_DOZEN_SECURITY_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     payloadSummary: { role: 'Petugas Lab' },
   },
+  {
+    id: 16,
+    name: 'Unauthenticated Read on Saran Pengguna',
+    collection: 'saran_pengguna',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+    payloadSummary: { auth: null },
+  },
+  {
+    id: 17,
+    name: 'Public Submit Spoofing Resolved Status',
+    collection: 'saran_pengguna',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payloadSummary: { auth: null, status: 'Selesai Diperbaiki' },
+  },
+  {
+    id: 18,
+    name: 'Non-Admin List on Public Catalog',
+    collection: 'public_catalog',
+    operation: 'list',
+    expected: 'PERMISSION_DENIED',
+    payloadSummary: { auth: null },
+  },
 ];
+

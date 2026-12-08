@@ -22,9 +22,11 @@ import { ItemLoansView } from './components/ItemLoansView';
 import { LabLoansView } from './components/LabLoansView';
 import { LoanHistoryView } from './components/LoanHistoryView';
 import { LoginView } from './components/LoginView';
+import { AdminSuggestionsView } from './components/AdminSuggestionsView';
 import { PrintArea, PrintJob } from './components/PrintArea';
 import { PrintExportView } from './components/PrintExportView';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
+import { PublicSuggestionView } from './components/PublicSuggestionView';
 import { QRCodeModal } from './components/QRCodeModal';
 import { ReportsView } from './components/ReportsView';
 import { ScheduleView } from './components/ScheduleView';
@@ -78,6 +80,10 @@ import {
   uploadFullDatabaseToFirestore,
 } from './firebase/firestoreSync';
 import {
+  subscribeUserSuggestions,
+  syncPublicLabCatalog,
+} from './firebase/suggestionsService';
+import {
   AppData,
   AppUserAccount,
   AssetCondition,
@@ -104,6 +110,7 @@ import {
   ToastItem,
   UniversalPrintDocument,
   UserRole,
+  UserSuggestionReport,
   ViewId,
 } from './types';
 import { detectSemester, formatIndoDateFull, getTodayISO } from './utils/dateUtils';
@@ -138,6 +145,21 @@ import {
 
 export default function App() {
   const [auth, setAuth] = useState<AuthSession | null>(() => loadAuth());
+  const [unauthMode, setUnauthMode] = useState<'saran-pengguna' | 'login'>(() => {
+    if (typeof window === 'undefined') return 'saran-pengguna';
+    const params = new URLSearchParams(window.location.search);
+    const pathname = window.location.pathname.toLowerCase();
+    if (
+      params.has('login') ||
+      params.has('admin') ||
+      params.has('qr') ||
+      pathname.endsWith('/admin') ||
+      pathname.endsWith('/login')
+    ) {
+      return 'login';
+    }
+    return 'saran-pengguna';
+  });
   const [appData, setAppData] = useState<AppData>(() => loadDatabase());
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
   const [viewHistory, setViewHistory] = useState<ViewId[]>([]);
@@ -187,6 +209,9 @@ export default function App() {
   const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
   const [staffInvites, setStaffInvites] = useState<StaffInviteRecord[]>([]);
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountRecord[]>([]);
+  const [userSuggestions, setUserSuggestions] = useState<UserSuggestionReport[]>([]);
+  const suggestionsLoadedRef = useRef(false);
+  const knownSuggestionIdsRef = useRef<Set<string>>(new Set());
 
   const appDataRef = useRef<AppData>(appData);
   appDataRef.current = appData;
@@ -674,6 +699,84 @@ export default function App() {
     };
   }, [firebaseReady, activeCloudUid, activeCloudAuthorized, activeCloudRole, notify]);
 
+  // Admin realtime listener for Saran Pengguna
+  useEffect(() => {
+    if (
+      !firebaseReady ||
+      !activeCloudUid ||
+      !activeCloudAuthorized ||
+      activeCloudRole !== 'Admin' ||
+      !auth?.isCloudAuth
+    ) {
+      suggestionsLoadedRef.current = false;
+      knownSuggestionIdsRef.current = new Set();
+      setUserSuggestions([]);
+      return;
+    }
+
+    const unsubSuggestions = subscribeUserSuggestions(
+      (list) => {
+        if (suggestionsLoadedRef.current) {
+          const newlyWaiting = list.filter(
+            (r) =>
+              !knownSuggestionIdsRef.current.has(r.id) &&
+              r.status === 'Menunggu Pemeriksaan'
+          );
+          if (newlyWaiting.length === 1) {
+            const r = newlyWaiting[0];
+            notify(
+              `Laporan Saran Pengguna baru dari ${r.namaPengguna} (${r.laboratorium}).`,
+              'info'
+            );
+          } else if (newlyWaiting.length > 1) {
+            notify(
+              `${newlyWaiting.length} laporan Saran Pengguna baru masuk.`,
+              'info'
+            );
+          }
+        }
+        suggestionsLoadedRef.current = true;
+        knownSuggestionIdsRef.current = new Set(list.map((r) => r.id));
+        setUserSuggestions(list);
+      },
+      (err) => {
+        notify(`Gagal memuat Saran Pengguna: ${getFirebaseErrorMessage(err)}`, 'error');
+      }
+    );
+
+    return () => {
+      unsubSuggestions();
+    };
+  }, [firebaseReady, activeCloudUid, activeCloudAuthorized, activeCloudRole, auth?.isCloudAuth, notify]);
+
+  // Keep non-sensitive public lab device catalog synced for teacher/student dropdown
+  useEffect(() => {
+    if (
+      !auth?.isCloudAuth ||
+      !cloudSyncReady ||
+      auth.role === 'Viewer' ||
+      !activeCloudUid ||
+      !activeCloudAuthorized
+    ) {
+      return;
+    }
+    void syncPublicLabCatalog(
+      appData.schoolSettings.schoolName,
+      appData.labUnits,
+      appData.labCounts,
+      activeCloudUid
+    );
+  }, [
+    auth?.isCloudAuth,
+    auth?.role,
+    cloudSyncReady,
+    activeCloudUid,
+    activeCloudAuthorized,
+    appData.schoolSettings.schoolName,
+    appData.labUnits,
+    appData.labCounts,
+  ]);
+
   // Handle ?qr=<CODE> deep link lookup after login
   useEffect(() => {
     if (!auth) return;
@@ -901,6 +1004,7 @@ export default function App() {
         const wasCloud = Boolean(auth?.isCloudAuth || firebaseUser);
         clearAuth();
         setAuth(null);
+        setUnauthMode('login');
         setViewHistory([]);
         setActiveView('dashboard');
         if (wasCloud) {
@@ -911,6 +1015,10 @@ export default function App() {
   };
 
   const handleNavigate = (view: ViewId) => {
+    if (view === 'saran-pengguna' && authRef.current?.role !== 'Admin') {
+      notify('Menu Saran Pengguna hanya dapat diakses oleh Admin.', 'error');
+      return;
+    }
     if (view !== activeView) {
       setViewHistory((prev) => [...prev.slice(-19), activeView]);
     }
@@ -3539,8 +3647,24 @@ export default function App() {
 
   const todayISO = getTodayISO();
   const activeMeta = VIEW_META[activeView];
+  const pendingSuggestionsCount =
+    auth?.role === 'Admin'
+      ? userSuggestions.filter((r) => r.status === 'Menunggu Pemeriksaan').length
+      : 0;
 
   if (!auth) {
+    if (unauthMode === 'saran-pengguna' && !pendingCloudEmail) {
+      return (
+        <>
+          <ToastContainer toasts={toasts} />
+          <PublicSuggestionView
+            schoolName={appData.schoolSettings.schoolName}
+            onSwitchToAdminLogin={() => setUnauthMode('login')}
+            onNotify={notify}
+          />
+        </>
+      );
+    }
     return (
       <>
         <ToastContainer toasts={toasts} />
@@ -3555,6 +3679,7 @@ export default function App() {
           onUsernameLogin={handleUsernameLogin}
           onGoogleLogin={handleGoogleLogin}
           onSignOutCloud={handleSignOutCloud}
+          onOpenPublicSuggestions={() => setUnauthMode('saran-pengguna')}
         />
       </>
     );
@@ -3625,6 +3750,7 @@ export default function App() {
           officerName={auth.officerName}
           userRole={auth.role}
           mobileMenuOpen={mobileMenuOpen}
+          pendingSuggestionsCount={pendingSuggestionsCount}
           onToggleMobileMenu={setMobileMenuOpen}
           onNavigate={handleNavigate}
           onChangeOfficer={() => setOfficerModalOpen(true)}
@@ -3860,10 +3986,20 @@ export default function App() {
                 appData={appData}
                 labs={labs}
                 activeOfficer={auth.officerName}
+                isAdmin={auth.role === 'Admin'}
+                userSuggestions={userSuggestions}
                 onNavigate={handleNavigate}
                 onOpenLabInspection={handleOpenLabInspection}
                 onOpenPreview={handleOpenPreview}
                 onDirectPrint={handleDirectPrint}
+                onNotify={notify}
+              />
+            )}
+
+            {activeView === 'saran-pengguna' && auth.role === 'Admin' && (
+              <AdminSuggestionsView
+                reports={userSuggestions}
+                activeOfficer={auth.officerName}
                 onNotify={notify}
               />
             )}

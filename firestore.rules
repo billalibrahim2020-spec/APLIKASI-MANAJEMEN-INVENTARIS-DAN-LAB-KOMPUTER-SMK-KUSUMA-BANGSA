@@ -507,6 +507,104 @@ service cloud.firestore {
         data.updatedBy == request.auth.uid;
     }
 
+    function isValidSuggestionStatus(status) {
+      return status in [
+        'Menunggu Pemeriksaan',
+        'Sedang Diperiksa',
+        'Dalam Perbaikan',
+        'Selesai Diperbaiki',
+        'Tidak Dapat Diperbaiki',
+        'Laporan Ditolak'
+      ];
+    }
+
+    function isValidPublicCatalog(data) {
+      return data.keys().hasAll(['id', 'schoolName', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'schoolName', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.id == 'lab_devices' &&
+        isNonEmptyStr(data.schoolName, 200) &&
+        data.lab1 is list && data.lab1.size() <= 250 && (data.lab1.size() == 0 || data.lab1[0] is map) &&
+        data.lab2 is list && data.lab2.size() <= 250 && (data.lab2.size() == 0 || data.lab2[0] is map) &&
+        data.lab3 is list && data.lab3.size() <= 250 && (data.lab3.size() == 0 || data.lab3[0] is map) &&
+        data.lab4 is list && data.lab4.size() <= 250 && (data.lab4.size() == 0 || data.lab4[0] is map) &&
+        data.lab5 is list && data.lab5.size() <= 250 && (data.lab5.size() == 0 || data.lab5[0] is map) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSaranPenggunaCreate(data, reportId) {
+      return data.keys().hasAll([
+          'id', 'nomorLaporan', 'namaPengguna', 'laboratorium', 'nomorPerangkat',
+          'catatanKerusakan', 'tanggalLaporan', 'status', 'catatanPemeriksaan',
+          'tindakanPerbaikan', 'namaAdmin', 'tanggalTindakLanjut',
+          'riwayatPenanganan', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'nomorLaporan', 'namaPengguna', 'laboratorium', 'nomorPerangkat',
+          'catatanKerusakan', 'tanggalLaporan', 'status', 'catatanPemeriksaan',
+          'tindakanPerbaikan', 'namaAdmin', 'tanggalTindakLanjut',
+          'riwayatPenanganan', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == reportId &&
+        data.nomorLaporan is string &&
+        data.nomorLaporan.matches('^SP-[0-9]{8}-[A-Z0-9]{4,8}$') &&
+        data.namaPengguna is string &&
+        data.namaPengguna.size() >= 2 &&
+        data.namaPengguna.size() <= 120 &&
+        data.laboratorium in ['Lab 1', 'Lab 2', 'Lab 3', 'Lab 4', 'Lab 5'] &&
+        isNonEmptyStr(data.nomorPerangkat, 150) &&
+        data.catatanKerusakan is string &&
+        data.catatanKerusakan.size() >= 5 &&
+        data.catatanKerusakan.size() <= 2000 &&
+        data.tanggalLaporan == request.time &&
+        data.status == 'Menunggu Pemeriksaan' &&
+        data.catatanPemeriksaan == '' &&
+        data.tindakanPerbaikan == '' &&
+        data.namaAdmin == '' &&
+        data.tanggalTindakLanjut == '' &&
+        data.riwayatPenanganan is list &&
+        data.riwayatPenanganan.size() == 0 &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSaranPenggunaUpdate(data, oldData, reportId) {
+      return data.keys().hasAll([
+          'id', 'nomorLaporan', 'namaPengguna', 'laboratorium', 'nomorPerangkat',
+          'catatanKerusakan', 'tanggalLaporan', 'status', 'catatanPemeriksaan',
+          'tindakanPerbaikan', 'namaAdmin', 'tanggalTindakLanjut',
+          'riwayatPenanganan', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'nomorLaporan', 'namaPengguna', 'laboratorium', 'nomorPerangkat',
+          'catatanKerusakan', 'tanggalLaporan', 'status', 'catatanPemeriksaan',
+          'tindakanPerbaikan', 'namaAdmin', 'tanggalTindakLanjut',
+          'riwayatPenanganan', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == reportId &&
+        data.id == oldData.id &&
+        data.nomorLaporan == oldData.nomorLaporan &&
+        data.namaPengguna == oldData.namaPengguna &&
+        data.laboratorium == oldData.laboratorium &&
+        data.nomorPerangkat == oldData.nomorPerangkat &&
+        data.catatanKerusakan == oldData.catatanKerusakan &&
+        data.tanggalLaporan == oldData.tanggalLaporan &&
+        data.createdAt == oldData.createdAt &&
+        data.updatedAt == request.time &&
+        isValidSuggestionStatus(data.status) &&
+        isShortStr(data.catatanPemeriksaan, 2000) &&
+        isShortStr(data.tindakanPerbaikan, 2000) &&
+        (data.catatanPemeriksaan.size() > 0 || data.tindakanPerbaikan.size() > 0) &&
+        isNonEmptyStr(data.namaAdmin, 120) &&
+        isNonEmptyStr(data.tanggalTindakLanjut, 60) &&
+        data.riwayatPenanganan is list &&
+        data.riwayatPenanganan.size() == oldData.riwayatPenanganan.size() + 1 &&
+        data.riwayatPenanganan.size() <= 50 &&
+        data.riwayatPenanganan[data.riwayatPenanganan.size() - 1] is map &&
+        (oldData.riwayatPenanganan.size() == 0 || data.riwayatPenanganan[0] == oldData.riwayatPenanganan[0]);
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -742,6 +840,21 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    match /public_catalog/{catalogId} {
+      allow get: if catalogId == 'lab_devices';
+      allow list: if false;
+      allow create: if catalogId == 'lab_devices' && isOperator() && isValidPublicCatalog(incoming()) && validCreateTimestamps(incoming());
+      allow update: if catalogId == 'lab_devices' && isOperator() && isValidPublicCatalog(incoming()) && validUpdateTimestamps(incoming());
+      allow delete: if catalogId == 'lab_devices' && isAdmin();
+    }
+
+    match /saran_pengguna/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(reportId) && isValidSaranPenggunaCreate(incoming(), reportId);
+      allow update: if isValidId(reportId) && isAdmin() && isValidSaranPenggunaUpdate(incoming(), existing(), reportId);
+      allow delete: if isValidId(reportId) && isAdmin();
     }
   }
 }

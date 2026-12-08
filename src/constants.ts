@@ -320,4 +320,26 @@ export const VIEW_META: Record<ViewId, { title: string; subtitle: string }> = {
     title: 'Backup & Restore Data',
     subtitle: 'Cadangkan database seluruh modul ke JSON, isi data contoh, atau reset database',
   },
+  'saran-pengguna': {
+    title: 'Saran Pengguna',
+    subtitle: 'Laporan kerusakan perangkat, kendala laboratorium, dan riwayat tindak lanjut admin',
+  },
 };
+
+export const SARAN_LAB_OPTIONS: { labLabel: 'Lab 1' | 'Lab 2' | 'Lab 3' | 'Lab 4' | 'Lab 5'; labId: LabId; displayName: string }[] = [
+  { labLabel: 'Lab 1', labId: 'lab1', displayName: 'Lab 1 — Lab Komputer 1' },
+  { labLabel: 'Lab 2', labId: 'lab2', displayName: 'Lab 2 — Lab Komputer 2' },
+  { labLabel: 'Lab 3', labId: 'lab3', displayName: 'Lab 3 — Lab Komputer 3' },
+  { labLabel: 'Lab 4', labId: 'lab4', displayName: 'Lab 4 — Lab Komputer 4' },
+  { labLabel: 'Lab 5', labId: 'lab5', displayName: 'Lab 5 — Lab Komputer 5' },
+];
+
+export const SARAN_STATUS_OPTIONS = [
+  'Menunggu Pemeriksaan',
+  'Sedang Diperiksa',
+  'Dalam Perbaikan',
+  'Selesai Diperbaiki',
+  'Tidak Dapat Diperbaiki',
+  'Laporan Ditolak',
+] as const;
+

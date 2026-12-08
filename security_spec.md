@@ -8,6 +8,7 @@
 5. **Temporal Integrity & Immutability**: Every document creation requires `createdAt == request.time && updatedAt == request.time`, and every update enforces `createdAt == existing().createdAt && updatedAt == request.time && updatedBy == request.auth.uid`.
 6. **Terminal State Locking**: Once an `ItemLoan` reaches `'Sudah Dikembalikan'` or `'Dibatalkan'`, or a `LabLoan` reaches `'Selesai Digunakan'`, `'Dibatalkan'`, or `'Ditolak'`, non-admin staff cannot mutate it.
 7. **Strict Key & Size Bounds**: Every document enforces `keys().hasAll(...) && keys().hasOnly(...)` on create, action-scoped `affectedKeys().hasOnly(...)` on update, and `.size()` limits on all strings and bounded arrays.
+8. **Public Suggestion Write-Only Isolation & Append-Only History**: Unauthenticated teachers/students may `get` only the non-sensitive `public_catalog/lab_devices` dropdown document (never `list`) and may only `create` in `saran_pengguna/{reportId}` with `status == 'Menunggu Pemeriksaan'`, `request.time` timestamps, and empty admin fields/history. Only `isAdmin()` can `get`, `list`, `update`, or `delete` `saran_pengguna`, and updates cannot alter the reporter's original fields and must append to `riwayatPenanganan`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated List Read**: Unauthenticated client lists `school_inventory` -> `PERMISSION_DENIED`.

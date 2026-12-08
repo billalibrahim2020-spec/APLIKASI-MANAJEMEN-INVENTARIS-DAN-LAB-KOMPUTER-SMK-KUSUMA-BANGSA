@@ -1148,6 +1148,150 @@
         }
       },
       "required": ["id", "uid", "email", "createdAt", "updatedAt"]
+    },
+    "UserSuggestion": {
+      "title": "UserSuggestion",
+      "description": "Public teacher/student computer lab issue report and admin follow-up workflow.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nomorLaporan": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^SP-[0-9]{8}-[A-Z0-9]{4,8}$"
+        },
+        "namaPengguna": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "laboratorium": {
+          "type": "string",
+          "enum": ["Lab 1", "Lab 2", "Lab 3", "Lab 4", "Lab 5"]
+        },
+        "nomorPerangkat": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "catatanKerusakan": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "tanggalLaporan": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Menunggu Pemeriksaan",
+            "Sedang Diperiksa",
+            "Dalam Perbaikan",
+            "Selesai Diperbaiki",
+            "Tidak Dapat Diperbaiki",
+            "Laporan Ditolak"
+          ]
+        },
+        "catatanPemeriksaan": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tindakanPerbaikan": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "namaAdmin": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tanggalTindakLanjut": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "riwayatPenanganan": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "nomorLaporan",
+        "namaPengguna",
+        "laboratorium",
+        "nomorPerangkat",
+        "catatanKerusakan",
+        "tanggalLaporan",
+        "status",
+        "catatanPemeriksaan",
+        "tindakanPerbaikan",
+        "namaAdmin",
+        "tanggalTindakLanjut",
+        "riwayatPenanganan",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicLabCatalog": {
+      "title": "PublicLabCatalog",
+      "description": "Non-sensitive public dropdown catalog of active computer lab devices (no PII or internal stock details).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["lab_devices"]
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "lab1": { "type": "array" },
+        "lab2": { "type": "array" },
+        "lab3": { "type": "array" },
+        "lab4": { "type": "array" },
+        "lab5": { "type": "array" },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "schoolName",
+        "lab1",
+        "lab2",
+        "lab3",
+        "lab4",
+        "lab5",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1210,6 +1354,14 @@
     "/lab_loans/{bookingId}": {
       "schema": { "$ref": "#/entities/LabLoan" },
       "description": "Computer lab borrowing and schedule bookings."
+    },
+    "/saran_pengguna/{reportId}": {
+      "schema": { "$ref": "#/entities/UserSuggestion" },
+      "description": "Publicly submittable user suggestions and admin repair tracking (admin-only read/update)."
+    },
+    "/public_catalog/{catalogId}": {
+      "schema": { "$ref": "#/entities/PublicLabCatalog" },
+      "description": "Non-sensitive public dropdown catalog for lab devices (public_catalog/lab_devices)."
     }
   }
 }

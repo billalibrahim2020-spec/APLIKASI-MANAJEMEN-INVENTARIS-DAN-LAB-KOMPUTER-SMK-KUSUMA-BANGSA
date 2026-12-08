@@ -21,6 +21,7 @@ import {
   Clock,
   Laptop,
   Loader,
+  MessageSquareWarning,
   Monitor,
   PackageCheck,
   ShieldCheck,
@@ -28,7 +29,14 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { ASSET_CONDITIONS, COMPONENTS, ITEM_LOAN_STATUSES } from '../constants';
-import { AppData, LabConfig, LabId, UniversalPrintDocument, ViewId } from '../types';
+import {
+  AppData,
+  LabConfig,
+  LabId,
+  UniversalPrintDocument,
+  UserSuggestionReport,
+  ViewId,
+} from '../types';
 import { detectSemester, formatIndoDateFull, getNextWorkdayInfo, getTodayISO } from '../utils/dateUtils';
 import { buildUnifiedSchoolInventory } from '../utils/inventoryIntegration';
 import { exportGenericExcel, getLatestSessionForLab, getTotalSystemPCs } from '../utils/labDataUtils';
@@ -49,6 +57,8 @@ interface DashboardViewProps {
   appData: AppData;
   labs: LabConfig[];
   activeOfficer: string;
+  isAdmin?: boolean;
+  userSuggestions?: UserSuggestionReport[];
   onNavigate: (view: ViewId) => void;
   onOpenLabInspection: (labId: LabId, dateStr: string) => void;
   onOpenPreview: (doc: UniversalPrintDocument, onExcel: () => void) => void;
@@ -60,6 +70,8 @@ export function DashboardView({
   appData,
   labs,
   activeOfficer,
+  isAdmin = false,
+  userSuggestions = [],
   onNavigate,
   onOpenLabInspection,
   onOpenPreview,
@@ -179,6 +191,16 @@ export function DashboardView({
     });
     return Object.values(counts).sort((a, b) => b.count - a.count);
   }, [appData.sessions]);
+
+  const saranStats = useMemo(() => {
+    const total = userSuggestions.length;
+    const waiting = userSuggestions.filter((r) => r.status === 'Menunggu Pemeriksaan').length;
+    const inProgress = userSuggestions.filter(
+      (r) => r.status === 'Sedang Diperiksa' || r.status === 'Dalam Perbaikan'
+    ).length;
+    const resolved = userSuggestions.filter((r) => r.status === 'Selesai Diperbaiki').length;
+    return { total, waiting, inProgress, resolved };
+  }, [userSuggestions]);
 
   // Render 5 Charts
   useEffect(() => {
@@ -476,6 +498,57 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* Admin Alert & Summary for Saran Pengguna */}
+      {isAdmin && (
+        <div
+          className={`rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+            saranStats.waiting > 0
+              ? 'bg-amber-50 border-amber-300'
+              : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                saranStats.waiting > 0
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-blue-50 text-blue-700'
+              }`}
+            >
+              <MessageSquareWarning className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">
+                  Saran Pengguna &amp; Laporan Kerusakan Lab
+                </h4>
+                {saranStats.waiting > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-600 text-white text-[11px] font-bold tabular-nums">
+                    {saranStats.waiting} Laporan Baru Menunggu
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 mt-1 tabular-nums">
+                Total: <strong>{saranStats.total}</strong> · Menunggu Pemeriksaan:{' '}
+                <strong className="text-amber-700">{saranStats.waiting}</strong> · Sedang
+                Diproses: <strong className="text-sky-700">{saranStats.inProgress}</strong> ·
+                Selesai: <strong className="text-emerald-700">{saranStats.resolved}</strong>
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('saran-pengguna')}
+            className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-blue-800 text-white text-xs font-semibold transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <ArrowRightCircle className="w-4 h-4" />
+            <span>
+              {saranStats.waiting > 0 ? 'Tindak Lanjuti Sekarang' : 'Buka Saran Pengguna'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Dashboard Print / Export Strip */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

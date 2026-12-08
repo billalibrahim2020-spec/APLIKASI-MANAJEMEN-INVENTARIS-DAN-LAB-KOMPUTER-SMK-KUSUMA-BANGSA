@@ -63,7 +63,8 @@ export type ViewId =
   | 'settings-categories'
   | 'settings-locations'
   | 'settings-app'
-  | 'backup';
+  | 'backup'
+  | 'saran-pengguna';
 
 export type UserRole = 'Admin' | 'Petugas Lab' | 'Viewer';
 
@@ -412,3 +413,58 @@ export interface UniversalPrintDocument {
   signatureMode?: 'two' | 'three';
   officerName: string;
 }
+
+export type UserSuggestionLabLabel = 'Lab 1' | 'Lab 2' | 'Lab 3' | 'Lab 4' | 'Lab 5';
+
+export type UserSuggestionStatus =
+  | 'Menunggu Pemeriksaan'
+  | 'Sedang Diperiksa'
+  | 'Dalam Perbaikan'
+  | 'Selesai Diperbaiki'
+  | 'Tidak Dapat Diperbaiki'
+  | 'Laporan Ditolak';
+
+export interface SuggestionHistoryEntry {
+  statusSebelumnya: UserSuggestionStatus;
+  statusBaru: UserSuggestionStatus;
+  catatanPemeriksaan: string;
+  tindakanPerbaikan: string;
+  namaAdmin: string;
+  tanggalTindakLanjut: string;
+}
+
+export interface UserSuggestionReport {
+  id: string;
+  nomorLaporan: string;
+  namaPengguna: string;
+  laboratorium: UserSuggestionLabLabel;
+  nomorPerangkat: string;
+  catatanKerusakan: string;
+  tanggalLaporan: string;
+  status: UserSuggestionStatus;
+  catatanPemeriksaan: string;
+  tindakanPerbaikan: string;
+  namaAdmin: string;
+  tanggalTindakLanjut: string;
+  riwayatPenanganan: SuggestionHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicLabDeviceOption {
+  code: string;
+  name: string;
+  deviceType: string;
+  labId: LabId;
+}
+
+export interface PublicLabCatalogData {
+  id: 'lab_devices';
+  schoolName: string;
+  lab1: PublicLabDeviceOption[];
+  lab2: PublicLabDeviceOption[];
+  lab3: PublicLabDeviceOption[];
+  lab4: PublicLabDeviceOption[];
+  lab5: PublicLabDeviceOption[];
+}
+

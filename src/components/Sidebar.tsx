@@ -15,6 +15,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageSquareWarning,
   MonitorCheck,
   Printer,
   Server,
@@ -33,6 +34,7 @@ interface NavigationShellProps {
   officerName: string;
   userRole: UserRole;
   mobileMenuOpen: boolean;
+  pendingSuggestionsCount?: number;
   onToggleMobileMenu: (open: boolean) => void;
   onNavigate: (view: ViewId) => void;
   onChangeOfficer: () => void;
@@ -41,13 +43,16 @@ interface NavigationShellProps {
 
 interface NavGroup {
   heading: string;
-  items: { id: ViewId; label: string; icon: typeof LayoutDashboard }[];
+  items: { id: ViewId; label: string; icon: typeof LayoutDashboard; adminOnly?: boolean }[];
 }
 
 const SIDEBAR_GROUPS: NavGroup[] = [
   {
     heading: '1. DASHBOARD',
-    items: [{ id: 'dashboard', label: 'Dashboard Utama', icon: LayoutDashboard }],
+    items: [
+      { id: 'dashboard', label: 'Dashboard Utama', icon: LayoutDashboard },
+      { id: 'saran-pengguna', label: 'Saran Pengguna', icon: MessageSquareWarning, adminOnly: true },
+    ],
   },
   {
     heading: '2. INVENTARIS',
@@ -106,6 +111,7 @@ export function NavigationShell({
   officerName,
   userRole,
   mobileMenuOpen,
+  pendingSuggestionsCount = 0,
   onToggleMobileMenu,
   onNavigate,
   onChangeOfficer,
@@ -221,25 +227,33 @@ export function NavigationShell({
                 <p className="px-3 text-[10px] font-bold tracking-wider text-slate-500">
                   {group.heading}
                 </p>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = activeView === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onNavigate(item.id)}
-                      className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs transition text-left whitespace-nowrap ${
-                        isActive
-                          ? 'font-semibold bg-blue-700 text-white shadow-md shadow-blue-950/50'
-                          : 'font-medium text-slate-300 hover:bg-slate-800 hover:text-white'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
+                {group.items
+                  .filter((item) => !item.adminOnly || userRole === 'Admin')
+                  .map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeView === item.id;
+                    const showBadge = item.id === 'saran-pengguna' && pendingSuggestionsCount > 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onNavigate(item.id)}
+                        className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs transition text-left whitespace-nowrap ${
+                          isActive
+                            ? 'font-semibold bg-blue-700 text-white shadow-md shadow-blue-950/50'
+                            : 'font-medium text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate flex-1">{item.label}</span>
+                        {showBadge && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-slate-950 font-extrabold text-[10px] tabular-nums">
+                            {pendingSuggestionsCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
               </div>
             ))}
           </nav>

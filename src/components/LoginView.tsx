@@ -7,6 +7,7 @@ import {
   EyeOff,
   Lock,
   LogOut,
+  MessageSquarePlus,
   ShieldCheck,
   User,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ interface LoginViewProps {
   ) => Promise<void>;
   onGoogleLogin: (officerNameOverride?: string) => Promise<void>;
   onSignOutCloud: () => Promise<void>;
+  onOpenPublicSuggestions?: () => void;
 }
 
 export function LoginView({
@@ -41,6 +43,7 @@ export function LoginView({
   onUsernameLogin,
   onGoogleLogin,
   onSignOutCloud,
+  onOpenPublicSuggestions,
 }: LoginViewProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -259,7 +262,17 @@ export function LoginView({
               </>
             )}
 
-            <div className="pt-3 border-t border-slate-100 text-center">
+            <div className="pt-3 border-t border-slate-100 text-center space-y-2.5">
+              {onOpenPublicSuggestions && (
+                <button
+                  type="button"
+                  onClick={onOpenPublicSuggestions}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition flex items-center justify-center gap-2"
+                >
+                  <MessageSquarePlus className="w-4 h-4 text-blue-700" />
+                  <span>Buka Halaman Saran Pengguna (Guru &amp; Siswa)</span>
+                </button>
+              )}
               <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
                 <span>Akses Terbatas · Khusus Petugas {schoolName}</span>
